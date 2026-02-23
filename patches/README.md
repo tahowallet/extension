@@ -34,5 +34,10 @@ Fixes to the bridge that mirrors the background store into extension pages:
 3. **Deserialize everything.** The configured deserializer also runs on the
    initial state fetch and on dispatch responses, not only on broadcast
    updates.
+4. **Only this extension can talk to the store.** The background ignores
+   state requests and dispatches unless the sender's URL starts with
+   `runtime.getURL("")`, this extension's own origin. A content script's
+   sender URL is the page it runs in, so neither another extension nor a
+   tampered content script can dispatch actions or fetch state.
 
 **Remove when:** webext-redux is replaced. Upstream is unmaintained at v4.
