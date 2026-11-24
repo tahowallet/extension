@@ -255,6 +255,10 @@ export default class ChainService extends BaseService<Events> {
   /** Chains being tracked, in the order tracking started. */
   private trackedChainIDs: string[] = []
 
+  #trustsAsset:
+    | ((network: EVMNetwork, asset: SmartContractFungibleAsset) => boolean)
+    | undefined
+
   private get trackedNetworks(): EVMNetwork[] {
     return this.trackedChainIDs.flatMap((chainID) => {
       const network = this.networkSettings.networkFor(chainID)
@@ -289,6 +293,8 @@ export default class ChainService extends BaseService<Events> {
         },
         handler: () => {
           this.assetTransferScanner.scanHistoricTransfers()
+          // Logs its own failures.
+          void this.assetTransferScanner.continueTokenTransferSearches()
         },
         runAtStart: false,
       },
@@ -395,6 +401,8 @@ export default class ChainService extends BaseService<Events> {
         this.providerForNetwork(network)?.refusesEverywhere(method) ?? false,
       enqueueTransactionLookup: (network, hash, firstSeen, priority) =>
         this.enqueueTransactionLookup(network, hash, firstSeen, priority),
+      trustsAsset: (network, asset) =>
+        this.#trustsAsset?.(network, asset) ?? true,
       emitAssetTransfers: (addressNetwork, assetTransfers) =>
         this.emitter.emit("assetTransfers", { addressNetwork, assetTransfers }),
       emitNFTTransfers: (addressNetwork, nftTransfers) =>
@@ -921,6 +929,53 @@ export default class ChainService extends BaseService<Events> {
     priority = 0,
   ): void {
     this.transactionTracker.enqueueLookup(network, txHash, firstSeen, priority)
+  }
+
+  /**
+   * Installs the check for whether an asset is trusted. Transactions behind
+   * transfers in of untrusted assets are deferred until the asset is
+   * verified; without a check, every asset is trusted.
+   */
+  setAssetTrustCheck(
+    trustsAsset: (
+      network: EVMNetwork,
+      asset: SmartContractFungibleAsset,
+    ) => boolean,
+  ): void {
+    this.#trustsAsset = trustsAsset
+  }
+
+  /**
+   * Looks up the transactions that moved a newly verified token into tracked
+   * accounts, which were skipped while it was untrusted. Failures are logged.
+   */
+  async scanTransfersOf(asset: SmartContractFungibleAsset): Promise<void> {
+    const accounts = (await this.getAccountsToTrack()).filter(
+      ({ network }) => network.chainID === asset.homeNetwork.chainID,
+    )
+    const results = await Promise.allSettled(
+      accounts.map((addressNetwork) =>
+        this.assetTransferScanner.scanTokenTransfersFor(
+          addressNetwork,
+          asset.contractAddress,
+        ),
+      ),
+    )
+    logger.errorLogRejectedPromises(
+      `Couldn't look up ${asset.symbol} transfers for`,
+      results,
+      accounts,
+    )
+  }
+
+  /** Stops searching for the transfers of a token the user hid. */
+  async stopTransferSearchesFor(
+    asset: SmartContractFungibleAsset,
+  ): Promise<void> {
+    await this.db.deleteTokenTransferSearchesFor(
+      asset.homeNetwork.chainID,
+      normalizeEVMAddress(asset.contractAddress),
+    )
   }
 
   isTransactionLookupQueued(network: EVMNetwork, txHash: HexString): boolean {

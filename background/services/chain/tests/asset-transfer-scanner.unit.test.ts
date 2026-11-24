@@ -1,14 +1,18 @@
 import { afterEach, describe, expect, it } from "bun:test"
 import * as sinon from "sinon"
-import { ETHEREUM } from "../../../constants"
-import type { AssetTransfer } from "../../../assets"
+import { ETH, ETHEREUM } from "../../../constants"
+import type { AssetTransfer, SmartContractFungibleAsset } from "../../../assets"
+import type { EVMNetwork } from "../../../networks"
 import type { ERC721Transfer } from "../../../nfts"
 import logger from "../../../lib/logger"
-import { createAddressOnNetwork } from "../../../tests/factories"
+import {
+  createAddressOnNetwork,
+  createSmartContractAsset,
+} from "../../../tests/factories"
 import AssetTransferScanner from "../asset-transfer-scanner"
 import { LogHistoryUnavailableError } from "../rpc/log-query-errors"
 import type AssetDataHelper from "../asset-data-helper"
-import type { ChainDatabase } from "../db"
+import type { ChainDatabase, TokenTransferSearch } from "../db"
 
 // The block height the scanner is told the chain is at, with the skip
 // applied to derive the end of a recent lookup.
@@ -24,7 +28,18 @@ function harness({
   nftTransfers = [],
   savedHashes = [],
   refusedMethods = [],
+  trustsAsset = () => true,
+  alchemyTokenHashes,
+  logTokenHashes = [],
+  tokenSearches = [],
 }: {
+  alchemyTokenHashes?: string[]
+  logTokenHashes?: string[]
+  tokenSearches?: TokenTransferSearch[]
+  trustsAsset?: (
+    network: EVMNetwork,
+    asset: SmartContractFungibleAsset,
+  ) => boolean
   supportsAlchemy: boolean
   servableMethods?: string[]
   refusedMethods?: string[]
@@ -38,11 +53,16 @@ function harness({
     getOldestAccountAssetTransferLookup: sinon.stub().resolves(oldestLookup),
     recordAccountAssetTransferLookup: sinon.stub().resolves(),
     getAllSavedTransactionHashes: sinon.stub().resolves(savedHashes),
+    getTokenTransferSearches: sinon.stub().resolves(tokenSearches),
+    putTokenTransferSearch: sinon.stub().resolves(),
+    deleteTokenTransferSearch: sinon.stub().resolves(),
   }
   const assetData = {
     getAssetTransfers: sinon
       .stub()
       .resolves({ assetTransfers: transfers, nftTransfers }),
+    getTokenTransferHashesViaAlchemy: sinon.stub().resolves(alchemyTokenHashes),
+    getTokenTransferHashesInBlocks: sinon.stub().resolves(logTokenHashes),
   }
   const enqueued: [string, number][] = []
   const emitted: unknown[] = []
@@ -64,6 +84,7 @@ function harness({
     refusesEverywhere: (_, method) => refused.has(method),
     enqueueTransactionLookup: (_, hash, __, priority) =>
       enqueued.push([hash, priority]),
+    trustsAsset,
     emitAssetTransfers: (_, assetTransfers) => emitted.push(assetTransfers),
     emitNFTTransfers: (_, transfers) => emittedNFTs.push(transfers),
   })
@@ -368,6 +389,8 @@ describe("AssetTransferScanner", () => {
   it("records and emits what it found, and queues lookups for new transactions", async () => {
     const transfers = Array.from({ length: 28 }, (_, index) => ({
       txHash: `0x${index}`,
+      from: "0x0000000000000000000000000000000000000001",
+      assetAmount: { asset: ETH, amount: 1n },
     }))
     const { scanner, db, emitted, enqueued } = harness({
       supportsAlchemy: true,
@@ -391,6 +414,131 @@ describe("AssetTransferScanner", () => {
     expect(enqueued.find(([hash]) => hash === "0x25")).toEqual(["0x25", 0])
     expect(enqueued.find(([hash]) => hash === "0x26")).toEqual(["0x26", 1])
     expect(enqueued.at(-1)).toEqual(["0x27", 1])
+  })
+
+  describe("transfers of untrusted assets", () => {
+    const trusted = createSmartContractAsset({ symbol: "GOOD" })
+    const untrusted = createSmartContractAsset({ symbol: "SPAM" })
+    const trustsAsset = (_: EVMNetwork, asset: SmartContractFungibleAsset) =>
+      asset.contractAddress === trusted.contractAddress
+    const stranger = "0x0000000000000000000000000000000000000001"
+
+    it("skips their transactions when they come in", async () => {
+      const account = createAddressOnNetwork({ network: ETHEREUM })
+      const { scanner, emitted, enqueued } = harness({
+        supportsAlchemy: true,
+        trustsAsset,
+        transfers: [
+          {
+            txHash: "0xgood",
+            from: stranger,
+            assetAmount: { asset: trusted, amount: 1n },
+          },
+          {
+            txHash: "0xspam",
+            from: stranger,
+            assetAmount: { asset: untrusted, amount: 1n },
+          },
+        ],
+      })
+
+      await scanner.scanBlocks(account, 10n, 20n)
+
+      expect(enqueued).toEqual([["0xgood", 0]])
+      // Discovery still sees the transfer, so the asset is tracked.
+      expect(emitted[0]).toHaveLength(2)
+    })
+
+    it("still queues transfers the account sent", async () => {
+      const account = createAddressOnNetwork({ network: ETHEREUM })
+      const { scanner, enqueued } = harness({
+        supportsAlchemy: true,
+        trustsAsset,
+        transfers: [
+          {
+            txHash: "0xsent",
+            from: account.address,
+            assetAmount: { asset: untrusted, amount: 1n },
+          },
+        ],
+      })
+
+      await scanner.scanBlocks(account, 10n, 20n)
+
+      expect(enqueued).toEqual([["0xsent", 0]])
+    })
+
+    it("looks up a verified token's transfers in via Alchemy across all history", async () => {
+      const account = createAddressOnNetwork({ network: ETHEREUM })
+      const { scanner, db, enqueued } = harness({
+        supportsAlchemy: true,
+        savedHashes: ["0xsaved"],
+        alchemyTokenHashes: ["0xnew", "0xsaved"],
+      })
+
+      await scanner.scanTokenTransfersFor(account, untrusted.contractAddress)
+
+      expect(enqueued).toEqual([["0xnew", 1]])
+      expect(db.putTokenTransferSearch.called).toBe(false)
+    })
+
+    it("searches logs back to where the account's scan reached otherwise", async () => {
+      const account = createAddressOnNetwork({ network: ETHEREUM })
+      const { scanner, db, assetData, enqueued } = harness({
+        supportsAlchemy: false,
+        oldestLookup: BigInt(BLOCK_HEIGHT - 20_000),
+        logTokenHashes: ["0xold"],
+      })
+
+      await scanner.scanTokenTransfersFor(account, untrusted.contractAddress)
+
+      expect(
+        assetData.getTokenTransferHashesInBlocks.firstCall.args.slice(2),
+      ).toEqual([BLOCK_HEIGHT - 20_000, BLOCK_HEIGHT])
+      expect(enqueued).toEqual([["0xold", 1]])
+      // The whole range fit in one step, so the search is done.
+      expect(db.deleteTokenTransferSearch.calledOnce).toBe(true)
+    })
+
+    it("leaves the search to the account's scan when it hasn't scanned yet", async () => {
+      const { scanner, db, assetData } = harness({ supportsAlchemy: false })
+
+      await scanner.scanTokenTransfersFor(
+        createAddressOnNetwork({ network: ETHEREUM }),
+        untrusted.contractAddress,
+      )
+
+      expect(assetData.getTokenTransferHashesInBlocks.called).toBe(false)
+      expect(db.putTokenTransferSearch.called).toBe(false)
+    })
+
+    it("resumes a search a step at a time, and drops one for an untracked account", async () => {
+      const { scanner, db, assetData, accounts } = harness({
+        supportsAlchemy: false,
+        tokenSearches: [],
+      })
+      const [account] = accounts
+      const search = {
+        address: account.address.toLowerCase(),
+        chainID: ETHEREUM.chainID,
+        contractAddress: untrusted.contractAddress.toLowerCase(),
+        toBlock: 1_000_000,
+        untilBlock: 0,
+      }
+      const orphan = { ...search, address: stranger }
+      db.getTokenTransferSearches.resolves([search, orphan])
+
+      await scanner.continueTokenTransferSearches()
+
+      expect(
+        assetData.getTokenTransferHashesInBlocks.firstCall.args.slice(2),
+      ).toEqual([950_001, 1_000_000])
+      expect(db.putTokenTransferSearch.firstCall.args[0]).toEqual({
+        ...search,
+        toBlock: 950_000,
+      })
+      expect(db.deleteTokenTransferSearch.firstCall.args[0]).toEqual(orphan)
+    })
   })
 
   it("records only the blocks a lookup covered", async () => {

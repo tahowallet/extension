@@ -1004,6 +1004,10 @@ export default class ReduxService extends BaseService<never> {
   }
 
   async connectIndexingService(): Promise<void> {
+    this.chainService.setAssetTrustCheck((network, asset) =>
+      this.indexingService.trustsAsset(network, asset),
+    )
+
     // The store is the persisted record of what each account holds.
     this.indexingService.setBalanceHeldCheck(({ address, network }, asset) => {
       const accountData =
@@ -1978,10 +1982,15 @@ export default class ReduxService extends BaseService<never> {
     metadata: AnyAssetMetadata,
   ): Promise<void> {
     await this.indexingService.updateAssetMetadata(asset, metadata)
+    if (metadata.verified === true) {
+      // Logs its own failures.
+      void this.chainService.scanTransfersOf(asset)
+    }
   }
 
   async hideAsset(asset: SmartContractFungibleAsset): Promise<void> {
     await this.indexingService.hideAsset(asset)
+    await this.chainService.stopTransferSearchesFor(asset)
   }
 
   getAddNetworkRequestDetails(requestId: string): AddChainRequestData {
@@ -2169,7 +2178,12 @@ export default class ReduxService extends BaseService<never> {
   }
 
   async importCustomToken(asset: SmartContractFungibleAsset): Promise<boolean> {
-    return this.indexingService.importCustomToken(asset)
+    const imported = await this.indexingService.importCustomToken(asset)
+    if (imported) {
+      // Logs its own failures.
+      void this.chainService.scanTransfersOf(asset)
+    }
+    return imported
   }
 
   async connectPort(port: Runtime.Port) {

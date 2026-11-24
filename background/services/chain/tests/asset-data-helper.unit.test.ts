@@ -10,6 +10,7 @@ const NO_TRANSFERS = { assetTransfers: [], nftTransfers: [] }
 
 const mockedBoarAssetTransfers = jest.fn()
 const mockedLogAssetTransfers = jest.fn()
+const mockedTokenTransferHashes = jest.fn()
 
 const makeHelperWithProvider = (provider: Partial<SerialFallbackProvider>) =>
   new AssetDataHelper(
@@ -17,6 +18,7 @@ const makeHelperWithProvider = (provider: Partial<SerialFallbackProvider>) =>
     {
       viaAlchemy: mockedBoarAssetTransfers,
       viaLogs: mockedLogAssetTransfers,
+      tokenViaLogs: mockedTokenTransferHashes,
     },
   )
 
@@ -28,6 +30,8 @@ describe("AssetDataHelper", () => {
     mockedBoarAssetTransfers.mockResolvedValue(NO_TRANSFERS)
     mockedLogAssetTransfers.mockReset()
     mockedLogAssetTransfers.mockResolvedValue(NO_TRANSFERS)
+    mockedTokenTransferHashes.mockReset()
+    mockedTokenTransferHashes.mockResolvedValue([])
   })
 
   afterEach(() => {
@@ -236,6 +240,70 @@ describe("AssetDataHelper", () => {
       ).rejects.toEqual(error)
       expect(warn.called).toBe(false)
       expect(logError.called).toBe(false)
+    })
+  })
+
+  describe("token transfer hashes", () => {
+    const token = "0x00000000000000000000000000000000000000aa"
+
+    it("asks an Alchemy-compatible endpoint for the token's transfers in across all history", async () => {
+      mockedBoarAssetTransfers.mockResolvedValue({
+        assetTransfers: [
+          { txHash: "0x1" },
+          { txHash: "0x1" },
+          { txHash: "0x2" },
+        ],
+        nftTransfers: [],
+      })
+      const helper = makeHelperWithProvider({ supportsAlchemyMethods: true })
+      const addressOnNetwork = createAddressOnNetwork()
+
+      await expect(
+        helper.getTokenTransferHashesViaAlchemy(addressOnNetwork, token),
+      ).resolves.toEqual(["0x1", "0x2"])
+      expect(mockedBoarAssetTransfers).toHaveBeenCalledWith(
+        expect.anything(),
+        addressOnNetwork,
+        "incoming",
+        0,
+        undefined,
+        "desc",
+        100,
+        [token],
+      )
+    })
+
+    it("has no Alchemy answer when the lookup fails or isn't supported", async () => {
+      sandbox.stub(logger, "warn")
+      mockedBoarAssetTransfers.mockRejectedValue(new Error("403"))
+
+      await expect(
+        makeHelperWithProvider({
+          supportsAlchemyMethods: true,
+        }).getTokenTransferHashesViaAlchemy(createAddressOnNetwork(), token),
+      ).resolves.toBeUndefined()
+      await expect(
+        makeHelperWithProvider({
+          supportsAlchemyMethods: false,
+        }).getTokenTransferHashesViaAlchemy(createAddressOnNetwork(), token),
+      ).resolves.toBeUndefined()
+    })
+
+    it("searches the token's logs in a block range", async () => {
+      mockedTokenTransferHashes.mockResolvedValue(["0x3"])
+      const helper = makeHelperWithProvider({ supportsAlchemyMethods: false })
+      const addressOnNetwork = createAddressOnNetwork()
+
+      await expect(
+        helper.getTokenTransferHashesInBlocks(addressOnNetwork, token, 10, 20),
+      ).resolves.toEqual(["0x3"])
+      expect(mockedTokenTransferHashes).toHaveBeenCalledWith(
+        expect.anything(),
+        addressOnNetwork,
+        token,
+        10,
+        20,
+      )
     })
   })
 })
