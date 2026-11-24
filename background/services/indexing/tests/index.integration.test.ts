@@ -19,7 +19,8 @@ mock.module("@ethersproject/web", () => {
 
 import IndexingService from ".."
 import type { AccountBalance } from "../../../accounts"
-import { ETHEREUM, OPTIMISM, USD } from "../../../constants"
+import type { SmartContractFungibleAsset } from "../../../assets"
+import { ETHEREUM, HOUR, OPTIMISM, USD } from "../../../constants"
 import logger from "../../../lib/logger"
 import * as priceOracle from "../../../lib/priceOracle"
 import {
@@ -557,18 +558,48 @@ describe("IndexingService", () => {
       indexingService.setBalanceHeldCheck(
         (_, asset) => asset.symbol === held.symbol,
       )
+      // Earlier lookups found some of `held`, and found `notHeld` already
+      // gone over an hour ago, so a zero for it would be due again.
+      // oxlint-disable-next-line typescript/dot-notation
+      const indexingDb = indexingService["db"]
+      const earlierBalance = (
+        asset: SmartContractFungibleAsset,
+        amount: bigint,
+        hoursAgo: number,
+      ): AccountBalance => ({
+        ...account,
+        assetAmount: { asset, amount },
+        retrievedAt: Date.now() - hoursAgo * HOUR,
+        dataSource: "generic-rpc",
+      })
+      await indexingDb.addBalances([
+        earlierBalance(held, 5n, 2),
+        earlierBalance(notHeld, 5n, 3),
+      ])
+      await indexingDb.addBalances([earlierBalance(notHeld, 0n, 2)])
 
       const recorded = await lookUpBalances()
 
       expect(recorded.sort()).toEqual([held.symbol, funded.symbol].sort())
-      const indexingDb = await getIndexingDB()
-      expect(
-        await indexingDb.getLatestAccountBalance(
-          account.address,
-          ETHEREUM,
-          notHeld,
-        ),
-      ).toBeNull()
+      // Balance history is written in the background; wait for the funded
+      // balance's series, written along with the others.
+      let series = await indexingDb.getBalanceSeries([account.address])
+      while (!series.some(({ symbol }) => symbol === funded.symbol)) {
+        // oxlint-disable-next-line no-await-in-loop
+        await new Promise((resolve) => {
+          setTimeout(resolve, 1)
+        })
+        // oxlint-disable-next-line no-await-in-loop
+        series = await indexingDb.getBalanceSeries([account.address])
+      }
+      const valuesBySymbol = Object.fromEntries(
+        series.map(({ symbol, values }) => [symbol, Array.from(values)]),
+      )
+      expect(valuesBySymbol).toEqual({
+        [held.symbol]: [5 / 10 ** held.decimals, 0],
+        [notHeld.symbol]: [5 / 10 ** notHeld.decimals, 0],
+        [funded.symbol]: [5 / 10 ** funded.decimals],
+      })
     })
 
     it("keeps zero balances when nothing says what was held", async () => {
