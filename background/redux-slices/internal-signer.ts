@@ -11,11 +11,6 @@ import {
 import { HexString } from "../types"
 import { UIState, setNewSelectedAccount } from "./ui"
 
-type KeyringToVerify = {
-  id: string
-  mnemonic: string[]
-} | null
-
 export type InternalSignerState = {
   keyrings: Keyring[]
   privateKeys: PrivateKey[]
@@ -23,7 +18,6 @@ export type InternalSignerState = {
     [keyringId: string]: { source: SignerImportSource }
   }
   status: "locked" | "unlocked" | "uninitialized"
-  keyringToVerify: KeyringToVerify
 }
 
 export const initialState: InternalSignerState = {
@@ -31,13 +25,11 @@ export const initialState: InternalSignerState = {
   privateKeys: [],
   metadata: {},
   status: "uninitialized",
-  keyringToVerify: null,
 }
 
 export type Events = {
   createPassword: string
   lockInternalSigners: never
-  generateNewKeyring: string | undefined
   deriveAddress: string
 }
 
@@ -107,10 +99,6 @@ const internalSignerSlice = createSlice({
         metadata,
       }
     },
-    setKeyringToVerify: (state, { payload }: { payload: KeyringToVerify }) => ({
-      ...state,
-      keyringToVerify: payload,
-    }),
   },
 })
 
@@ -118,17 +106,16 @@ export const {
   updateInternalSigners,
   internalSignerLocked,
   internalSignerUnlocked,
-  setKeyringToVerify,
 } = internalSignerSlice.actions
 
 export default internalSignerSlice.reducer
 
-// Async thunk to bubble the generateNewKeyring action from store to emitter.
+// Returns the new recovery phrase directly. It must not go in the store,
+// which is saved to disk unencrypted.
 export const generateNewKeyring = createBackgroundAsyncThunk(
   "internalSigner/generateNewKeyring",
-  async (path?: string) => {
-    await emitter.emit("generateNewKeyring", path)
-  },
+  async (path: string | undefined, { extra: { main } }) =>
+    main.generateNewKeyring(path),
 )
 
 export const deriveAddress = createBackgroundAsyncThunk(

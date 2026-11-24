@@ -1,9 +1,8 @@
 import {
   generateNewKeyring,
   importSigner,
-  setKeyringToVerify,
 } from "@tallyho/tally-background/redux-slices/internal-signer"
-import React, { ReactElement } from "react"
+import React, { ReactElement, useState } from "react"
 import {
   Redirect,
   Route,
@@ -64,9 +63,9 @@ export const NewSeedRoutes = {
 
 export default function NewSeed(): ReactElement {
   const dispatch = useBackgroundDispatch()
-  const mnemonic = useBackgroundSelector(
-    (state) => state.internalSigner.keyringToVerify?.mnemonic,
-  )
+  // Kept in this tab only. The background store is saved to disk
+  // unencrypted.
+  const [mnemonic, setMnemonic] = useState<string[] | undefined>()
   const selectedNetwork = useBackgroundSelector(selectCurrentNetwork)
 
   const areInternalSignersUnlocked = useAreInternalSignersUnlocked(false)
@@ -74,10 +73,13 @@ export default function NewSeed(): ReactElement {
   const history = useHistory()
   const { path } = useRouteMatch()
 
-  const showNewSeedPhrase = () => {
-    dispatch(
+  const showNewSeedPhrase = async () => {
+    const generated = (await dispatch(
       generateNewKeyring(selectedNetwork.derivationPath ?? "m/44'/60'/0'/0"),
-    ).then(() => history.push(NewSeedRoutes.REVIEW_SEED))
+    )) as unknown as AsyncThunkFulfillmentType<typeof generateNewKeyring>
+
+    setMnemonic(generated)
+    history.push(NewSeedRoutes.REVIEW_SEED)
   }
 
   const showSeedVerification = () => {
@@ -94,7 +96,6 @@ export default function NewSeed(): ReactElement {
     )) as unknown as AsyncThunkFulfillmentType<typeof importSigner>
 
     if (success) {
-      dispatch(setKeyringToVerify(null))
       history.push(OnboardingRoutes.ONBOARDING_COMPLETE)
     }
   }
@@ -133,6 +134,8 @@ export default function NewSeed(): ReactElement {
           </StepContainer>
         </Route>
       )}
+      {/* The phrase is lost on reload, so start over. */}
+      <Redirect to={NewSeedRoutes.START} />
     </Switch>
   )
 }

@@ -96,6 +96,29 @@ const reduxCache: Middleware = (store) => (next) => (action) => {
   return result
 }
 
+/**
+ * Drops a new recovery phrase that earlier versions kept in the store. This
+ * is not a migration because later state versions are already taken on main.
+ */
+export function dropSavedRecoveryPhrase(
+  state: Record<string, unknown>,
+): Record<string, unknown> {
+  const { internalSigner } = state
+
+  if (
+    typeof internalSigner !== "object" ||
+    internalSigner === null ||
+    !("keyringToVerify" in internalSigner)
+  ) {
+    return state
+  }
+
+  const withoutPhrase: Record<string, unknown> = { ...internalSigner }
+  delete withoutPhrase.keyringToVerify
+
+  return { ...state, internalSigner: withoutPhrase }
+}
+
 export async function readAndMigrateState() {
   let savedReduxState: Record<string, unknown> = {}
   // Setting READ_REDUX_CACHE to false will start the extension with an empty
@@ -121,9 +144,11 @@ export async function readAndMigrateState() {
         // If someone managed to sneak JSON that decodes to typeof "object"
         // but isn't a Record<string, unknown>, there is a very large
         // problem...
-        savedReduxState = migrateReduxState(
-          restoredState as Record<string, unknown>,
-          version || undefined,
+        savedReduxState = dropSavedRecoveryPhrase(
+          migrateReduxState(
+            restoredState as Record<string, unknown>,
+            version || undefined,
+          ),
         )
 
         // During migration, use the low-level non-debounced store to store the

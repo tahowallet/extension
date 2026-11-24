@@ -60,7 +60,6 @@ import {
   internalSignerLocked,
   internalSignerUnlocked,
   updateInternalSigners,
-  setKeyringToVerify,
 } from "../../redux-slices/internal-signer"
 import { blockSeen, setEVMNetworks } from "../../redux-slices/networks"
 import {
@@ -1051,19 +1050,6 @@ export default class ReduxService extends BaseService<never> {
         keyringID,
       })
     })
-
-    internalSignerSliceEmitter.on("generateNewKeyring", async (path) => {
-      // TODO move unlocking to a reasonable place in the initialization flow
-      const generated: {
-        id: string
-        mnemonic: string[]
-      } = await this.internalSignerService.generateNewKeyring(
-        SignerInternalTypes.mnemonicBIP39S256,
-        path,
-      )
-
-      this.store.dispatch(setKeyringToVerify(generated))
-    })
   }
 
   async connectInternalEthereumProviderService(): Promise<void> {
@@ -1636,6 +1622,15 @@ export default class ReduxService extends BaseService<never> {
 
   async unlockInternalSigners(password: string): Promise<boolean> {
     return this.internalSignerService.unlock(password)
+  }
+
+  async generateNewKeyring(path?: string): Promise<string[]> {
+    const { mnemonic } = await this.internalSignerService.generateNewKeyring(
+      SignerInternalTypes.mnemonicBIP39S256,
+      path,
+    )
+
+    return mnemonic
   }
 
   async exportMnemonic(
