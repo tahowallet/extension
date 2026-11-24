@@ -38,6 +38,7 @@ export const RuntimeFlag = {
     process.env.SUPPORT_THE_ISLAND_ON_TENDERLY === "true",
   SUPPORT_MEZO_NETWORK: process.env.SUPPORT_MEZO_NETWORK === "true",
   SUPPORT_FULL_TAB: process.env.SUPPORT_FULL_TAB === "true",
+  SUPPORT_VALUE_HISTORY: process.env.SUPPORT_VALUE_HISTORY === "true",
   USE_CAMPAIGN_NFT_CONTRACT: process.env.USE_CAMPAIGN_NFT_CONTRACT,
 } as const
 
