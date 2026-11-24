@@ -44,6 +44,16 @@ export const MANAGED_ENDPOINT_METHODS = {
   [ARBITRUM_ONE.chainID]: ["eth_call"],
 } as const satisfies Record<string, readonly string[]>
 
+/**
+ * Managed methods that public HTTP endpoints can't serve, so they never fall
+ * back to the standard pool. Everything else pinned to the managed endpoint
+ * does, so a failing Boar doesn't take those methods down with it.
+ */
+const MANAGED_ONLY_METHODS: readonly string[] = [
+  ALCHEMY_CAPABILITY_NAMESPACE,
+  "eth_subscribe",
+]
+
 /** The methods pinned to the managed endpoint on `chainID`. */
 export function managedEndpointMethods(chainID: string): string[] {
   const methods: string[] = [
@@ -108,8 +118,21 @@ export function routeRulesFor({
     })
   })
 
-  if (managedMethods.length > 0) {
-    rules.push({ methodPrefixes: managedMethods, pool: "managed" })
+  const managedOnly = managedMethods.filter((method) =>
+    MANAGED_ONLY_METHODS.includes(method),
+  )
+  const managedWithFallback = managedMethods.filter(
+    (method) => !MANAGED_ONLY_METHODS.includes(method),
+  )
+  if (managedOnly.length > 0) {
+    rules.push({ methodPrefixes: managedOnly, pool: "managed" })
+  }
+  if (managedWithFallback.length > 0) {
+    rules.push({
+      methodPrefixes: managedWithFallback,
+      pool: "managed",
+      fallbackPool: "standard",
+    })
   }
 
   rules.push({ pool: "standard" })

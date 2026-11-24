@@ -92,6 +92,23 @@ describe("Serial Fallback Provider", () => {
       })
     })
 
+    it.each(["eth_getLogs", "eth_sendRawTransaction", "eth_estimateGas"])(
+      "should fall back to the standard endpoints when Boar answers 403 to %s",
+      async (method) => {
+        boarSendStub
+          .withArgs(method)
+          .throws(Object.assign(new Error("bad response"), { status: 403 }))
+
+        await expect(fallbackProvider.send(method, [])).resolves.toEqual(
+          "success",
+        )
+
+        // Boar isn't asked again when the standard pool walks.
+        expect(callsFor(boarSendStub, method).length).toEqual(1)
+        expect(callsFor(genericSendStub, method).length).toEqual(1)
+      },
+    )
+
     it.each([401, 403])(
       "should fail over to the next provider on an auth-shaped %i",
       async (status) => {
@@ -324,14 +341,17 @@ describe("Serial Fallback Provider", () => {
 
     it("should cache a method-not-found response as unsupported", async () => {
       // Shaped like the SERVER_ERROR ethers raises for a JSON-RPC error.
-      boarSendStub.callsFake(async () => {
-        throw Object.assign(
-          new Error(
-            'processing response error (body="{\\"jsonrpc\\":\\"2.0\\",\\"id\\":42,\\"error\\":{\\"code\\":-32601,\\"message\\":\\"the method eth_simulateV1 does not exist/is not available\\"}}", code=SERVER_ERROR)',
-          ),
-          { code: "SERVER_ERROR" },
-        )
-      })
+      // Neither Boar nor the endpoints it falls back to serve it.
+      ;[boarSendStub, genericSendStub].forEach((stub) =>
+        stub.callsFake(async () => {
+          throw Object.assign(
+            new Error(
+              'processing response error (body="{\\"jsonrpc\\":\\"2.0\\",\\"id\\":42,\\"error\\":{\\"code\\":-32601,\\"message\\":\\"the method eth_simulateV1 does not exist/is not available\\"}}", code=SERVER_ERROR)',
+            ),
+            { code: "SERVER_ERROR" },
+          )
+        }),
+      )
 
       expect(await fallbackProvider.supportsEthSimulateV1()).toBe(false)
       expect(await fallbackProvider.supportsEthSimulateV1()).toBe(false)
@@ -350,6 +370,9 @@ describe("Serial Fallback Provider", () => {
         })
         .onSecondCall()
         .callsFake(async () => [])
+      genericSendStub.callsFake(async () => {
+        throw new Error("something unexpected")
+      })
 
       expect(await fallbackProvider.supportsEthSimulateV1()).toBe(false)
       // Within the cooldown: answered without another request.

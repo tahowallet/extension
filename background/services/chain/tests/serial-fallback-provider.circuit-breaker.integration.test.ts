@@ -86,26 +86,38 @@ describe("SerialFallbackProvider circuit breaker integration", () => {
     expect(primary.circuitBreakerOpens).toBe(1)
   })
 
-  it("still sends managed methods to Boar while it cools down", async () => {
+  it("sends managed methods to the standard pool while Boar cools down", async () => {
+    tripBreakerOpen(fallbackProvider, 1)
+
+    await expect(
+      fallbackProvider.send("eth_sendRawTransaction", ["0x01"]),
+    ).resolves.toBe("generic")
+    expect(alchemySendStub.called).toBe(false)
+  })
+
+  it("still sends managed methods to Boar when the standard pool cools down too", async () => {
+    tripBreakerOpen(fallbackProvider, 0)
     tripBreakerOpen(fallbackProvider, 1)
 
     await expect(
       fallbackProvider.send("eth_sendRawTransaction", ["0x01"]),
     ).resolves.toBe("alchemy")
-    expect(
-      genericSendStub.args.filter(
-        (args) => args[0] === "eth_sendRawTransaction",
-      ),
-    ).toHaveLength(0)
   })
 
-  it("can't serve Boar's methods now while Boar cools down", () => {
+  it("can serve Boar's methods now through the standard pool while Boar cools down", () => {
+    tripBreakerOpen(fallbackProvider, 1)
+
     expect(fallbackProvider.canServeNow("eth_getLogs")).toBe(true)
+    expect(fallbackProvider.canServeNow("eth_getBlockByNumber")).toBe(true)
+  })
+
+  it("can't serve Boar-only methods now while Boar cools down", () => {
+    expect(fallbackProvider.canServeNow("eth_subscribe")).toBe(true)
 
     tripBreakerOpen(fallbackProvider, 1)
 
-    expect(fallbackProvider.canServeNow("eth_getLogs")).toBe(false)
-    expect(fallbackProvider.canServeNow("eth_getBlockByNumber")).toBe(true)
+    expect(fallbackProvider.canServeNow("eth_subscribe")).toBe(false)
+    expect(fallbackProvider.canServeNow("alchemy_getTokenBalances")).toBe(false)
   })
 
   it("keeps the standard walk off a cooling Boar", async () => {

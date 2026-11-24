@@ -92,6 +92,24 @@ describe("SerialFallbackProvider characterization", () => {
       ).resolves.toEqual("alchemy")
     })
 
+    it("falls back to the standard pool when Boar answers 403", async () => {
+      managed.send.rejects(
+        Object.assign(new Error("bad response"), { status: 403 }),
+      )
+      const provider = new SerialFallbackProvider(ETHEREUM.chainID, [
+        { kind: "managed", createTransport: () => managed.provider },
+        { kind: "standard", createTransport: () => standard.provider },
+      ])
+
+      await expect(provider.send("eth_getLogs", [])).resolves.toEqual(
+        "standard",
+      )
+      await expect(provider.send("eth_subscribe", [])).rejects.toThrow(
+        "bad response",
+      )
+      expect(callsFor(standard.send, "eth_subscribe")).toEqual(0)
+    })
+
     it("walks alchemy_ methods when nothing declares the namespace and there is no managed endpoint", async () => {
       const provider = new SerialFallbackProvider(ETHEREUM.chainID, [
         { kind: "standard", createTransport: () => standard.provider },

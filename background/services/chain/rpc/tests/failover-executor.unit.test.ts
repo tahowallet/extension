@@ -191,6 +191,86 @@ describe("FailoverExecutor", () => {
     expect(events).toEqual(["attempt 0", "failure 0", "all failed"])
   })
 
+  describe("with a fallback pool", () => {
+    function withManaged(managedFailure?: Error) {
+      const fixture = setup(2, 1)
+      const managedSend = sinon.stub().resolves("managed")
+      if (managedFailure !== undefined) {
+        managedSend.rejects(managedFailure)
+      }
+      const managedEndpoint = new Endpoint(
+        {
+          kind: "managed",
+          createTransport: () =>
+            Object.assign(Object.create(JsonRpcProvider.prototype), {
+              send: managedSend,
+              removeAllListeners: sinon.stub(),
+            }) as JsonRpcProvider,
+        },
+        {
+          label: "chain 1 managed boar",
+          clock: fixture.clock,
+          options: { failureThreshold: 1 },
+        },
+      )
+      managedEndpoint.build()
+      const managedPool = new EndpointPool("managed", [managedEndpoint], {
+        clock: fixture.clock,
+      })
+      const route = [
+        { pool: managedPool, policy: standardFailurePolicy },
+        { pool: fixture.pool, policy: standardFailurePolicy },
+      ]
+      return {
+        ...fixture,
+        managedEndpoint,
+        managedSend,
+        sendRoute: () =>
+          new FailoverExecutor().send(
+            { chainID: "1", method: "eth_call", params: [], startedAt: 0 },
+            route,
+            fixture.controller.signal,
+          ),
+      }
+    }
+
+    it("prefers the first pool while it's healthy", async () => {
+      const { sendRoute, sends } = withManaged()
+
+      await expect(sendRoute()).resolves.toMatchObject({ result: "managed" })
+      expect(calls(sends[0])).toBe(0)
+    })
+
+    it("falls back when the first pool answers 403", async () => {
+      const { sendRoute } = withManaged(
+        Object.assign(new Error("bad response"), { status: 403 }),
+      )
+
+      await expect(sendRoute()).resolves.toMatchObject({
+        result: "endpoint 0",
+      })
+    })
+
+    it("skips a cooling only endpoint for an available fallback", async () => {
+      const { sendRoute, managedEndpoint, managedSend } = withManaged()
+      managedEndpoint.recordFailure()
+      expect(managedEndpoint.status).toBe("CoolingDown")
+
+      await expect(sendRoute()).resolves.toMatchObject({
+        result: "endpoint 0",
+      })
+      expect(managedSend.called).toBe(false)
+    })
+
+    it("still tries a cooling only endpoint when the fallback has nothing available", async () => {
+      const { sendRoute, managedEndpoint, endpoints } = withManaged()
+      endpoints.forEach((endpoint) => endpoint.recordFailure())
+      managedEndpoint.recordFailure()
+
+      await expect(sendRoute()).resolves.toMatchObject({ result: "managed" })
+    })
+  })
+
   it("skips cooling endpoints in a pool of several", async () => {
     const { send, endpoints, sends, events } = setup(2, 1)
     endpoints.forEach((endpoint) => endpoint.recordFailure())
