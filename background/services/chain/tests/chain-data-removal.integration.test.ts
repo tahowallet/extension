@@ -41,7 +41,9 @@ describe("ChainDatabase chain data removal", () => {
         pending: [],
       },
     ])
-    await db.addBalance(
+    // Base asset balances are no longer stored, but older builds left some.
+    // oxlint-disable-next-line typescript/dot-notation
+    await db["balances"].add(
       createAccountBalance({
         address: ADDRESS,
         network,
