@@ -19,6 +19,11 @@ import { allAliases } from "../../redux-slices/utils"
 import { diff as deepDiff, patch } from "./differ"
 import logger from "../../lib/logger"
 import { recordReduxDiff, recordReduxPersist } from "../../lib/perf-metrics"
+import {
+  COMPLETED_REWRITE_KEY,
+  finishInterruptedStorageRewrite,
+  rewriteStorage,
+} from "./storage-rewrite"
 
 // Manifest v3/webext-redux v3 requirement, create at the top level to properly
 // attach to event handlers.
@@ -124,11 +129,30 @@ export async function readAndMigrateState() {
   // Setting READ_REDUX_CACHE to false will start the extension with an empty
   // initial state, which can be useful for development
   if (process.env.READ_REDUX_CACHE === "true") {
-    const { state, stateDiffs, version } = (await browser.storage.local.get([
+    await finishInterruptedStorageRewrite()
+
+    const {
+      state,
+      stateDiffs,
+      version,
+      [COMPLETED_REWRITE_KEY]: lastStorageRewrite,
+    } = (await browser.storage.local.get([
       "state",
       "stateDiffs",
       "version",
-    ])) as { state: string; stateDiffs: string; version?: number }
+      COMPLETED_REWRITE_KEY,
+    ])) as {
+      state: string
+      stateDiffs: string
+      version?: number
+      [COMPLETED_REWRITE_KEY]?: string
+    }
+
+    // Storage written before this was tracked may hold a recovery phrase in
+    // old copies of the state. It is rewritten once to remove them from disk.
+    const needsStorageRewrite =
+      process.env.WRITE_REDUX_CACHE === "true" &&
+      lastStorageRewrite === undefined
 
     if (state) {
       const restoredState = (stateDiffs ?? "")
@@ -151,12 +175,23 @@ export async function readAndMigrateState() {
           ),
         )
 
-        // During migration, use the low-level non-debounced store to store the
-        // migrated result.
-        await persistStoreBsae(savedReduxState)
+        if (needsStorageRewrite) {
+          await rewriteStorage({
+            ...(await browser.storage.local.get(null)),
+            state: encodeJSON(savedReduxState),
+            version: REDUX_STATE_VERSION,
+          })
+        } else {
+          // During migration, use the low-level non-debounced store to store
+          // the migrated result.
+          await persistStoreBsae(savedReduxState)
+        }
       } else {
         throw new Error(`Unexpected JSON persisted for state: ${state}`)
       }
+    } else if (needsStorageRewrite) {
+      // Nothing has been saved yet, so there is nothing to remove.
+      await browser.storage.local.set({ [COMPLETED_REWRITE_KEY]: "unneeded" })
     }
   }
 
