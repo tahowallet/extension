@@ -29,8 +29,10 @@ test.describe("Onboarding", () => {
     context,
     page: popup,
     walletPageHelper,
+    recoveryPhrases,
   }) => {
     const wallet = Wallet.createRandom()
+    recoveryPhrases.push(wallet.mnemonic.phrase)
     const page = await getOnboardingPage(context)
 
     await page.getByRole("button", { name: "Use existing wallet" }).click()
@@ -64,6 +66,7 @@ test.describe("Onboarding", () => {
     context,
     page: popup,
     walletPageHelper,
+    recoveryPhrases,
   }) => {
     const page = await getOnboardingPage(context)
 
@@ -82,6 +85,7 @@ test.describe("Onboarding", () => {
     const seedWords = (
       await page.locator(".seed_phrase .word").allTextContents()
     ).map((word) => word.replace(/-|\s/, ""))
+    recoveryPhrases.push(seedWords.join(" "))
 
     await page.getByRole("button", { name: "I wrote it down" }).click()
 

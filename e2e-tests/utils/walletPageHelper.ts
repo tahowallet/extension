@@ -20,9 +20,14 @@ export default class WalletPageHelper {
     public readonly popup: Page,
     public readonly context: BrowserContext,
     public readonly extensionId: string,
+    recoveryPhrases: string[],
   ) {
     this.url = `chrome-extension://${extensionId}/popup.html`
-    this.#onboardingHelper = new OnboardingHelper(popup, context)
+    this.#onboardingHelper = new OnboardingHelper(
+      popup,
+      context,
+      recoveryPhrases,
+    )
   }
 
   async setViewportSize(): Promise<void> {

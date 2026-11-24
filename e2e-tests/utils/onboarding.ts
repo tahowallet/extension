@@ -64,6 +64,7 @@ export default class OnboardingHelper {
     public readonly popup: Page,
     // public readonly backgroundPage: Page,
     public readonly context: BrowserContext,
+    private readonly recoveryPhrases: string[],
   ) {}
 
   async addReadOnlyAccount(
@@ -93,6 +94,7 @@ export default class OnboardingHelper {
     onboardingPage?: Page
   }): Promise<void> {
     const page = onboardingPage || (await getOnboardingPage(this.context))
+    this.recoveryPhrases.push(phrase)
 
     await base.step("Onboard using seed", async () => {
       await page.getByRole("button", { name: "Use existing wallet" }).click()
@@ -206,6 +208,7 @@ export default class OnboardingHelper {
     const seedWords = (await seedPhraseWord.allTextContents()).map((word) =>
       word.replace(/-|\s/, ""),
     )
+    this.recoveryPhrases.push(seedWords.join(" "))
 
     await page.getByRole("button", { name: "I wrote it down" }).click()
 
