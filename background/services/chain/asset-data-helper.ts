@@ -15,10 +15,16 @@ import {
   getMetadata as getERC20Metadata,
   getTokenBalances,
 } from "../../lib/erc20"
-import { getAssetTransfersViaLogs } from "../../lib/erc20-transfer-logs"
+import {
+  getAssetTransfersViaLogs,
+  getTokenTransferHashesViaLogs,
+} from "../../lib/erc20-transfer-logs"
 import { BLOCKS_PER_TRANSFER_LOG_SCAN } from "./asset-transfer-scanner"
 import { FeatureFlags, isEnabled } from "../../features"
 import { DOGGO, FORK } from "../../constants"
+
+/** Transfers of one token looked up at once when the token is verified. */
+const TOKEN_TRANSFER_MAX_COUNT = 100
 
 interface ProviderManager {
   providerForNetwork(network: EVMNetwork): SerialFallbackProvider | undefined
@@ -28,11 +34,13 @@ interface ProviderManager {
 export type AssetTransferLookups = {
   viaAlchemy: typeof getBoarAssetTransfers
   viaLogs: typeof getAssetTransfersViaLogs
+  tokenViaLogs: typeof getTokenTransferHashesViaLogs
 }
 
 const defaultAssetTransferLookups: AssetTransferLookups = {
   viaAlchemy: getBoarAssetTransfers,
   viaLogs: getAssetTransfersViaLogs,
+  tokenViaLogs: getTokenTransferHashesViaLogs,
 }
 
 /**
@@ -270,5 +278,69 @@ export default class AssetDataHelper {
     return fromBlock > startBlock
       ? { ...scanned, coveredFromBlock: fromBlock }
       : scanned
+  }
+
+  /**
+   * Hashes of the latest transactions that moved one token into an account,
+   * newest first, across all of history, from an Alchemy-compatible
+   * endpoint. Resolves to `undefined` when the network has none or the
+   * lookup fails, so the caller can search logs instead.
+   */
+  async getTokenTransferHashesViaAlchemy(
+    addressOnNetwork: AddressOnNetwork,
+    contractAddress: HexString,
+  ): Promise<HexString[] | undefined> {
+    const provider = this.providerTracker.providerForNetwork(
+      addressOnNetwork.network,
+    )
+    if (provider === undefined || !provider.supportsAlchemyMethods) {
+      return undefined
+    }
+
+    try {
+      const { assetTransfers } = await this.assetTransferLookups.viaAlchemy(
+        provider,
+        addressOnNetwork,
+        "incoming",
+        0,
+        undefined,
+        "desc",
+        TOKEN_TRANSFER_MAX_COUNT,
+        [contractAddress],
+      )
+      return [...new Set(assetTransfers.map(({ txHash }) => txHash))]
+    } catch (error) {
+      logger.warn(
+        `Couldn't look up ${contractAddress} transfers via an Alchemy-compatible endpoint on chain ${addressOnNetwork.network.chainID}; searching logs instead.`,
+        error,
+      )
+      return undefined
+    }
+  }
+
+  /**
+   * Hashes of the transactions that moved one token into an account in a
+   * block range, newest first, found through the token's logs.
+   */
+  async getTokenTransferHashesInBlocks(
+    addressOnNetwork: AddressOnNetwork,
+    contractAddress: HexString,
+    fromBlock: number,
+    toBlock: number,
+  ): Promise<HexString[]> {
+    const provider = this.providerTracker.providerForNetwork(
+      addressOnNetwork.network,
+    )
+    if (provider === undefined) {
+      return []
+    }
+
+    return this.assetTransferLookups.tokenViaLogs(
+      provider,
+      addressOnNetwork,
+      contractAddress,
+      fromBlock,
+      toBlock,
+    )
   }
 }

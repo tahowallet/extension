@@ -82,7 +82,8 @@ export function learntEarliestLogBlock(
 
 /**
  * Fetch logs matching the passed topics between `fromBlock` and `toBlock`
- * (both inclusive), adapting to providers that reject wide ranges.
+ * (both inclusive), adapting to providers that reject wide ranges. Passing
+ * `address` keeps only logs from that contract.
  *
  * The range is sized by the provider's {@link AdaptiveSize}. A range wider
  * than its endpoints have advertised, or wider than one that previously timed
@@ -107,6 +108,7 @@ async function getLogsWithAdaptiveRange(
   topics: Filter["topics"],
   fromBlock: number,
   toBlock: number,
+  address?: string,
 ): Promise<Log[]> {
   if (
     provider.reachability === "unreachable" ||
@@ -121,7 +123,13 @@ async function getLogsWithAdaptiveRange(
     if (toBlock < earliestBlock) {
       throw new LogHistoryUnavailableError(provider.chainID, earliestBlock)
     }
-    return getLogsWithAdaptiveRange(provider, topics, earliestBlock, toBlock)
+    return getLogsWithAdaptiveRange(
+      provider,
+      topics,
+      earliestBlock,
+      toBlock,
+      address,
+    )
   }
 
   const blockCount = toBlock - fromBlock + 1
@@ -138,6 +146,7 @@ async function getLogsWithAdaptiveRange(
           topics,
           start,
           Math.min(start + size - 1, toBlock),
+          address,
         )
         logs.push(...chunk)
         served = true
@@ -160,7 +169,7 @@ async function getLogsWithAdaptiveRange(
   }
 
   try {
-    return await provider.getLogs({ topics, fromBlock, toBlock })
+    return await provider.getLogs({ address, topics, fromBlock, toBlock })
   } catch (error) {
     if (isPrunedHistoryError(error)) {
       const earliest = earliestAvailableBlock(error) ?? toBlock + 1
@@ -172,7 +181,13 @@ async function getLogsWithAdaptiveRange(
       logger.debug(
         `chain ${provider.chainID}: eth_getLogs keeps no logs before block ${limits.earliestBlock}; starting there from now on.`,
       )
-      return getLogsWithAdaptiveRange(provider, topics, fromBlock, toBlock)
+      return getLogsWithAdaptiveRange(
+        provider,
+        topics,
+        fromBlock,
+        toBlock,
+        address,
+      )
     }
 
     // The provider has already asked its other endpoints, and a narrower
@@ -258,6 +273,34 @@ async function getTransferLogs(
     seenLogIds.add(logId)
     return true
   })
+}
+
+/**
+ * Hashes of the transactions that moved one token into an account in a block
+ * range, newest first, found with `Transfer` logs from the token's contract.
+ */
+export async function getTokenTransferHashesViaLogs(
+  provider: SerialFallbackProvider,
+  { address }: AddressOnNetwork,
+  contractAddress: string,
+  fromBlock: number,
+  toBlock: number,
+): Promise<string[]> {
+  const logs = await getLogsWithAdaptiveRange(
+    provider,
+    [
+      ERC20_TRANSFER_TOPIC,
+      null,
+      utils.hexZeroPad(normalizeEVMAddress(address), 32),
+    ],
+    fromBlock,
+    toBlock,
+    contractAddress,
+  )
+
+  return [
+    ...new Set(logs.map(({ transactionHash }) => transactionHash)),
+  ].reverse()
 }
 
 /**

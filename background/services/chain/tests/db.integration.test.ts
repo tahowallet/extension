@@ -418,6 +418,31 @@ describe("Chain Database", () => {
     })
   })
 
+  describe("token transfer searches", () => {
+    const search = (address: string, contractAddress: string) => ({
+      address,
+      chainID: "1",
+      contractAddress,
+      toBlock: 100,
+      untilBlock: 0,
+    })
+
+    it("keeps one search per account and token, and drops a hidden token's", async () => {
+      await db.putTokenTransferSearch(search("0xa", "0xt"))
+      await db.putTokenTransferSearch({ ...search("0xa", "0xt"), toBlock: 50 })
+      await db.putTokenTransferSearch(search("0xb", "0xt"))
+      await db.putTokenTransferSearch(search("0xa", "0xu"))
+
+      expect(await db.getTokenTransferSearches()).toHaveLength(3)
+
+      await db.deleteTokenTransferSearchesFor("1", "0xt")
+
+      expect(await db.getTokenTransferSearches()).toEqual([
+        search("0xa", "0xu"),
+      ])
+    })
+  })
+
   describe("addEVMNetwork", () => {
     it("Should correctly add a network, baseAsset, and rpcURL(s) when adding an evm network", async () => {
       await db.addEVMNetwork({

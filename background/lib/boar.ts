@@ -120,6 +120,7 @@ function transferCategories(network: EVMNetwork, withERC721: boolean) {
  *        fail.
  * @param fromBlock the block height specifying how far in the past we want
  *        to look.
+ * @param contractAddresses if passed, only transfers of these tokens.
  */
 export async function getAssetTransfers(
   provider: SerialFallbackProvider,
@@ -129,6 +130,7 @@ export async function getAssetTransfers(
   toBlock?: number,
   order: "asc" | "desc" = "desc",
   maxCount = 25,
+  contractAddresses?: HexString[],
 ): Promise<ScannedTransfers> {
   const { address: account, network } = addressOnNetwork
 
@@ -137,6 +139,7 @@ export async function getAssetTransfers(
     toBlock: toBlock === undefined ? "latest" : utils.hexValue(toBlock),
     maxCount: utils.hexValue(maxCount),
     order,
+    ...(contractAddresses === undefined ? {} : { contractAddresses }),
     // excludeZeroValue: false,
   }
 

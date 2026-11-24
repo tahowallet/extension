@@ -1,12 +1,17 @@
 import logger from "../../lib/logger"
 import { LogHistoryUnavailableError } from "./rpc/log-query-errors"
 import type { AddressOnNetwork } from "../../accounts"
-import type { AssetTransfer } from "../../assets"
+import {
+  isSmartContractFungibleAsset,
+  type AssetTransfer,
+  type SmartContractFungibleAsset,
+} from "../../assets"
+import { normalizeEVMAddress, sameEVMAddress } from "../../lib/utils"
 import type { EVMNetwork } from "../../networks"
 import type { ERC721Transfer } from "../../nfts"
 import type { HexString, UNIXTime } from "../../types"
 import type AssetDataHelper from "./asset-data-helper"
-import type { ChainDatabase } from "./db"
+import type { ChainDatabase, TokenTransferSearch } from "./db"
 
 // The number of blocks to query at a time for historic asset transfers.
 // Unfortunately there's no "right" answer here that works well across different
@@ -42,6 +47,13 @@ const BLOCKS_TO_SKIP_FOR_TRANSACTION_HISTORY = 20
 // keep the order they were added in.
 const TRANSACTIONS_WITH_PRIORITY_MAX_COUNT = 25
 
+/**
+ * Blocks searched per step for a verified token's transfers. A search for one
+ * token can take wider steps than a scan for every token, since its logs are
+ * sparser.
+ */
+const TOKEN_SEARCH_BLOCKS_PER_STEP = 10 * BLOCKS_PER_TRANSFER_LOG_SCAN
+
 export type AssetTransferScannerDependencies = {
   db: ChainDatabase
   assetData: AssetDataHelper
@@ -62,6 +74,11 @@ export type AssetTransferScannerDependencies = {
     firstSeen: UNIXTime,
     priority: number,
   ) => void
+  /** Whether an asset is on a token list or verified by the user. */
+  trustsAsset: (
+    network: EVMNetwork,
+    asset: SmartContractFungibleAsset,
+  ) => boolean
   emitAssetTransfers: (
     addressNetwork: AddressOnNetwork,
     assetTransfers: AssetTransfer[],
@@ -320,15 +337,155 @@ export default class AssetTransferScanner {
     const savedTransactionHashes = new Set(
       await db.getAllSavedTransactionHashes(),
     )
-    assetTransfers.forEach(({ txHash }, index) => {
-      if (!savedTransactionHashes.has(txHash)) {
+    assetTransfers.forEach(
+      ({ txHash, from, assetAmount: { asset } }, index) => {
+        if (savedTransactionHashes.has(txHash)) {
+          return
+        }
+
+        // Anyone can send any token to an account, so transfers in of
+        // untrusted assets are looked up only once the asset is verified;
+        // see scanTokenTransfersFor.
+        if (
+          !sameEVMAddress(from, addressNetwork.address) &&
+          isSmartContractFungibleAsset(asset) &&
+          !this.dependencies.trustsAsset(addressNetwork.network, asset)
+        ) {
+          return
+        }
+
         this.dependencies.enqueueTransactionLookup(
           addressNetwork.network,
           txHash,
           firstSeen,
           index <= TRANSACTIONS_WITH_PRIORITY_MAX_COUNT ? 0 : 1,
         )
+      },
+    )
+  }
+
+  /**
+   * Queues lookups for the transactions that moved a token into an account,
+   * for a token whose transfers in were skipped while it was untrusted.
+   *
+   * An Alchemy-compatible endpoint finds them across all of history at once.
+   * Otherwise they're searched for through the token's logs, back to where
+   * the account's own scan had reached, which is as far as that scan would
+   * have found them. That search continues on each historic scan; see
+   * {@link continueTokenTransferSearches}.
+   */
+  async scanTokenTransfersFor(
+    addressNetwork: AddressOnNetwork,
+    contractAddress: HexString,
+  ): Promise<void> {
+    const { db, assetData, getBlockHeight } = this.dependencies
+    const hashes = await assetData.getTokenTransferHashesViaAlchemy(
+      addressNetwork,
+      contractAddress,
+    )
+    if (hashes !== undefined) {
+      await this.enqueueUnsaved(addressNetwork, hashes)
+      return
+    }
+
+    const oldest = await db.getOldestAccountAssetTransferLookup(addressNetwork)
+    // With no blocks scanned yet, the account's own scan will find them.
+    if (oldest === null) {
+      return
+    }
+    const search = {
+      address: normalizeEVMAddress(addressNetwork.address),
+      chainID: addressNetwork.network.chainID,
+      contractAddress: normalizeEVMAddress(contractAddress),
+      toBlock: await getBlockHeight(addressNetwork.network),
+      untilBlock: Number(oldest),
+    }
+    await db.putTokenTransferSearch(search)
+    await this.continueTokenTransferSearch(addressNetwork, search)
+  }
+
+  /**
+   * Takes the next step of every unfinished search for a verified token's
+   * transfers; failures are logged.
+   */
+  async continueTokenTransferSearches(): Promise<void> {
+    const { db, accountsToTrack } = this.dependencies
+    const [searches, accounts] = await Promise.all([
+      db.getTokenTransferSearches(),
+      accountsToTrack({ activeAccountsOnly: false }),
+    ])
+    await Promise.allSettled(
+      searches.map(async (search) => {
+        const addressNetwork = accounts.find(
+          ({ address, network }) =>
+            network.chainID === search.chainID &&
+            sameEVMAddress(address, search.address),
+        )
+        if (addressNetwork === undefined) {
+          await db.deleteTokenTransferSearch(search)
+          return
+        }
+        await this.continueTokenTransferSearch(addressNetwork, search)
+      }),
+    )
+  }
+
+  /**
+   * Searches the next {@link TOKEN_SEARCH_BLOCKS_PER_STEP} blocks back for a
+   * token's transfers into an account, and records how far it got.
+   */
+  private async continueTokenTransferSearch(
+    addressNetwork: AddressOnNetwork,
+    search: TokenTransferSearch,
+  ): Promise<void> {
+    if (!this.canScanNow(addressNetwork, "token transfer")) {
+      return
+    }
+
+    const { db, assetData } = this.dependencies
+    const fromBlock = Math.max(
+      search.untilBlock,
+      search.toBlock - TOKEN_SEARCH_BLOCKS_PER_STEP + 1,
+    )
+    try {
+      const hashes = await assetData.getTokenTransferHashesInBlocks(
+        addressNetwork,
+        search.contractAddress,
+        fromBlock,
+        search.toBlock,
+      )
+      await this.enqueueUnsaved(addressNetwork, hashes)
+      if (fromBlock <= search.untilBlock) {
+        await db.deleteTokenTransferSearch(search)
+      } else {
+        await db.putTokenTransferSearch({ ...search, toBlock: fromBlock - 1 })
       }
-    })
+    } catch (error) {
+      logger.warn(
+        `Couldn't search for ${search.contractAddress} transfers into ${search.address} on chain ${search.chainID} between blocks ${fromBlock} and ${search.toBlock}.`,
+        error,
+      )
+    }
+  }
+
+  /** Queues lookups for those of `hashes` not saved yet. */
+  private async enqueueUnsaved(
+    addressNetwork: AddressOnNetwork,
+    hashes: HexString[],
+  ): Promise<void> {
+    const saved = new Set(
+      await this.dependencies.db.getAllSavedTransactionHashes(),
+    )
+    const firstSeen = Date.now()
+    hashes
+      .filter((hash) => !saved.has(hash))
+      .forEach((hash) =>
+        this.dependencies.enqueueTransactionLookup(
+          addressNetwork.network,
+          hash,
+          firstSeen,
+          1,
+        ),
+      )
   }
 }
