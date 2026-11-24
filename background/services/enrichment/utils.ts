@@ -9,7 +9,7 @@ import { SmartContractFungibleAsset } from "../../assets"
 import NameService from "../name"
 import type { EIP712TypedData, HexString } from "../../types"
 import { EIP2612TypedData } from "../../utils/signing"
-import { ERC20TransferLog } from "../../lib/erc20"
+import { ERC20TransferLog, transactionParticipants } from "../../lib/erc20"
 import { normalizeEVMAddress, sameEVMAddress } from "../../lib/utils"
 import type { AddressOnNetwork } from "../../accounts"
 import type { NameResolverSystem } from "../name"
@@ -160,12 +160,14 @@ export function getRelevantTransactionAddresses(
 ): string[] {
   const { address: recipientAddress } = getRecipient(transaction)
   const { address: senderAddress } = getSender(transaction)
+  const participants = transactionParticipants(transaction)
 
   return trackedAccounts
     .filter(
       ({ address }) =>
         sameEVMAddress(recipientAddress, address) ||
-        sameEVMAddress(senderAddress, address),
+        sameEVMAddress(senderAddress, address) ||
+        participants.has(normalizeEVMAddress(address)),
     )
     .map(({ address }) => normalizeEVMAddress(address))
 }

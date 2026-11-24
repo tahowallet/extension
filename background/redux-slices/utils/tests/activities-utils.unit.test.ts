@@ -10,7 +10,7 @@ import type {
   EnrichedEVMTransaction,
 } from "../../../services/enrichment"
 import { encodeExecTransaction } from "../../../services/enrichment/safe"
-import { getActivityDetails } from "../activities-utils"
+import { getActivity, getActivityDetails } from "../activities-utils"
 
 const EXECUTOR = "0x2222222222222222222222222222222222222222"
 const SAFE = utils.getAddress("0x1111111111111111111111111111111111111111")
@@ -112,5 +112,51 @@ describe("getActivityDetails", () => {
         counterparty: expect.objectContaining({ address: SAFE }),
       }),
     ])
+  })
+})
+
+describe("getActivity", () => {
+  it("shows a transaction an account only received tokens in as that transfer", () => {
+    const activity = getActivity(transaction("0x12345678"), RECIPIENT)
+
+    expect(activity).toEqual(
+      expect.objectContaining({
+        type: "asset-transfer",
+        assetSymbol: "MYST",
+        value: "250",
+        sender: { address: SAFE, name: undefined },
+        recipient: { address: RECIPIENT },
+      }),
+    )
+    expect(activity.otherTransferCount).toBeUndefined()
+  })
+
+  it("counts the account's other transfers in the transaction", () => {
+    const tx = transaction("0x12345678")
+    const activity = getActivity(
+      {
+        ...tx,
+        annotation: tx.annotation && {
+          ...tx.annotation,
+          subannotations: [safeOutflow, safeOutflow, safeOutflow],
+        },
+      },
+      RECIPIENT,
+    )
+
+    expect(activity.otherTransferCount).toEqual(2)
+  })
+
+  it("leaves a transaction the account sent as it is", () => {
+    const activity = getActivity(transaction("0x12345678"), EXECUTOR)
+
+    expect(activity.type).toEqual("contract-interaction")
+    expect(activity.recipient.address).toEqual(SAFE)
+  })
+
+  it("leaves a transaction as it is without an account", () => {
+    expect(getActivity(transaction("0x12345678")).type).toEqual(
+      "contract-interaction",
+    )
   })
 })

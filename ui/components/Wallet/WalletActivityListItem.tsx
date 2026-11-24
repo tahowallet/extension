@@ -104,6 +104,11 @@ export default function WalletActivityListItem(props: Props): ReactElement {
               <span className="name" title={activityViewDetails.assetSymbol}>
                 {activityViewDetails.assetSymbol}
               </span>
+              {activity.otherTransferCount !== undefined && (
+                <span className="more">
+                  {t("otherTransfers", { count: activity.otherTransferCount })}
+                </span>
+              )}
             </div>
           </div>
           <div ref={outcomeRef} className="right">
@@ -232,6 +237,14 @@ export default function WalletActivityListItem(props: Props): ReactElement {
             text-overflow: ellipsis;
             white-space: nowrap;
             padding-top: 3px;
+          }
+          .more {
+            flex-shrink: 0;
+            margin-left: 6px;
+            padding-top: 3px;
+            color: var(--green-40);
+            font-size: 12px;
+            text-transform: none;
           }
           .price {
             width: 58px;
