@@ -1,8 +1,17 @@
 import { BigNumber, ethers, utils } from "ethers"
 
 import logger from "../logger"
-import { getTokenBalances, parseLogsForERC20Transfers } from "../erc20"
-import { createAddressOnNetwork } from "../../tests/factories"
+import {
+  getTokenBalances,
+  parseLogsForERC20Transfers,
+  transactionParticipants,
+  mentionsAddress,
+} from "../erc20"
+import type { AnyEVMTransaction } from "../../networks"
+import {
+  createAddressOnNetwork,
+  createAnyEVMTransaction,
+} from "../../tests/factories"
 import {
   ACCOUNT,
   COLLECTION,
@@ -83,5 +92,62 @@ describe("getTokenBalances", () => {
       "1",
     )
     expect(info).not.toHaveBeenCalled()
+  })
+})
+
+describe("transactionParticipants", () => {
+  it("includes the sender, recipient, and both sides of each token transfer", () => {
+    const transaction = createAnyEVMTransaction({
+      from: "0x3333333333333333333333333333333333333333",
+      to: COLLECTION,
+    })
+    const participants = transactionParticipants({
+      ...transaction,
+      logs: [
+        {
+          contractAddress: COLLECTION,
+          data: amountData,
+          topics: TRANSFER_IN.topics.slice(0, 3),
+        },
+      ],
+    } as AnyEVMTransaction)
+
+    expect([...participants].sort()).toEqual(
+      ["0x3333333333333333333333333333333333333333", COLLECTION, OTHER, ACCOUNT]
+        .map((address) => address.toLowerCase())
+        .sort(),
+    )
+  })
+})
+
+describe("mentionsAddress", () => {
+  const transaction = {
+    ...createAnyEVMTransaction({
+      from: "0x3333333333333333333333333333333333333333",
+      to: COLLECTION,
+    }),
+    logs: [
+      {
+        contractAddress: COLLECTION,
+        data: amountData,
+        topics: TRANSFER_IN.topics.slice(0, 3),
+      },
+    ],
+  } as AnyEVMTransaction
+
+  it("finds an address in the sender, recipient or log topics", () => {
+    expect(
+      mentionsAddress(
+        transaction,
+        "0x3333333333333333333333333333333333333333",
+      ),
+    ).toBe(true)
+    expect(mentionsAddress(transaction, ACCOUNT)).toBe(true)
+    expect(
+      mentionsAddress(
+        transaction,
+        "0x9999999999999999999999999999999999999999",
+      ),
+    ).toBe(false)
   })
 })

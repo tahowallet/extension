@@ -3,6 +3,7 @@ import {
   convertToEth,
   isMaxUint256,
   normalizeEVMAddress,
+  sameEVMAddress,
   weiToGwei,
 } from "../../lib/utils"
 import { Transaction } from "../../services/chain/db"
@@ -44,6 +45,11 @@ export type Activity = {
   blockTimestamp?: number
   assetSymbol: string
   assetLogoUrl?: string
+  /**
+   * How many more of the account's transfers the transaction made, beyond
+   * the one shown, when it appears only through its token transfers.
+   */
+  otherTransferCount?: number
 }
 
 export type ActivityDetail = {
@@ -166,8 +172,59 @@ const getFixedPointValue = (
   }
 }
 
+/**
+ * Shows a transaction an account neither sent nor received, which it appears
+ * in only through a token transfer, as that transfer.
+ */
+function asTransferFor(
+  activity: Activity,
+  transaction: EnrichedEVMTransaction,
+  account: HexString,
+): Activity {
+  const { annotation } = transaction
+  if (
+    sameEVMAddress(transaction.from, account) ||
+    sameEVMAddress(transaction.to, account) ||
+    annotation?.type === "asset-transfer"
+  ) {
+    return activity
+  }
+
+  const transfers = getAssetTransfersForAddress(
+    annotation?.subannotations,
+    account,
+  )
+  const transfer =
+    transfers.find(({ direction }) => direction === "in") ?? transfers[0]
+  if (transfer === undefined) {
+    return activity
+  }
+
+  const self = { address: account }
+  const counterparty = {
+    address: transfer.counterparty.address,
+    name: transfer.counterparty.name,
+  }
+  return {
+    ...activity,
+    type: "asset-transfer",
+    value: transfer.localizedDecimalAmount,
+    fixedPointValue: transfer.fixedPointAmount,
+    assetSymbol: transfer.assetSymbol,
+    assetLogoUrl: transfer.assetLogoUrl,
+    sender: transfer.direction === "in" ? counterparty : self,
+    recipient: transfer.direction === "in" ? self : counterparty,
+    ...(transfers.length > 1 && { otherTransferCount: transfers.length - 1 }),
+  }
+}
+
+/**
+ * Returns a transaction's activity. With `account`, a transaction the
+ * account appears in only through a token transfer shows as that transfer.
+ */
 export const getActivity = (
   transaction: Transaction | EnrichedEVMTransaction,
+  account?: HexString,
 ): Activity => {
   const { to, from, blockHeight, nonce, hash, blockHash, asset } = transaction
 
@@ -198,6 +255,10 @@ export const getActivity = (
       assetSymbol: getAssetSymbol(transaction),
       recipient: getRecipient(transaction),
       sender: getSender(transaction),
+    }
+
+    if (account !== undefined) {
+      return asTransferFor(activity, transaction, account)
     }
   }
 

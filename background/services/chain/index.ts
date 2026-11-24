@@ -1,6 +1,7 @@
 import { TransactionResponse } from "@ethersproject/providers"
 import { UnsignedTransaction } from "ethers/lib/utils"
 import logger from "../../lib/logger"
+import { mentionsAddress, transactionParticipants } from "../../lib/erc20"
 import type { HexString, NormalizedEVMAddress, UNIXTime } from "../../types"
 import type { AccountBalance, AddressOnNetwork } from "../../accounts"
 import {
@@ -366,13 +367,10 @@ export default class ChainService extends BaseService<Events> {
       getBlockData: (network, blockHash) =>
         this.getBlockData(network, blockHash),
       emitTransaction: async (transaction) => {
+        const participants = transactionParticipants(transaction)
         const forAccounts = (await this.getAccountsToTrack())
-          .filter(
-            ({ address }) =>
-              sameEVMAddress(transaction.from, address) ||
-              sameEVMAddress(transaction.to, address),
-          )
           .map(({ address }) => normalizeEVMAddress(address))
+          .filter((address) => participants.has(address))
         this.emitter.emit("transaction", { transaction, forAccounts })
       },
     })
@@ -1162,10 +1160,11 @@ export default class ChainService extends BaseService<Events> {
     const transactionsForNetwork =
       await this.db.getTransactionsForNetwork(network)
 
+    const normalizedAddress = normalizeEVMAddress(address)
     const transactions = transactionsForNetwork.filter(
       (transaction) =>
-        sameEVMAddress(transaction.from, address) ||
-        sameEVMAddress(transaction.to, address),
+        mentionsAddress(transaction, normalizedAddress) &&
+        transactionParticipants(transaction).has(normalizedAddress),
     )
 
     this.emitter.emit("initializeActivitiesForAccount", {

@@ -1,7 +1,20 @@
+import { utils } from "ethers"
 import { ETHEREUM } from "../../../constants"
-import { createSmartContractAsset } from "../../../tests/factories"
-import { AssetTransfer, EnrichedAddressOnNetwork } from "../types"
-import { getAssetTransfersForAddress, getERC20LogsForAddresses } from "../utils"
+import { ERC20_TRANSFER_TOPIC } from "../../../lib/erc20-transfer-logs"
+import {
+  createAnyEVMTransaction,
+  createSmartContractAsset,
+} from "../../../tests/factories"
+import {
+  AssetTransfer,
+  EnrichedAddressOnNetwork,
+  EnrichedEVMTransaction,
+} from "../types"
+import {
+  getAssetTransfersForAddress,
+  getERC20LogsForAddresses,
+  getRelevantTransactionAddresses,
+} from "../utils"
 
 const USER = "0x208e94d5661a73360d9387d3ca169e5c130090cd"
 const OTHER = "0x9eef87f4c08d8934cb2a3309df4dec5635338115"
@@ -114,5 +127,30 @@ describe("getERC20LogsForAddresses", () => {
 
   it("leaves out logs that involve none of the addresses", () => {
     expect(getERC20LogsForAddresses([log], [THIRD])).toEqual([])
+  })
+})
+
+describe("getRelevantTransactionAddresses", () => {
+  it("includes accounts that only received tokens in the transaction", () => {
+    const transaction = {
+      ...createAnyEVMTransaction({ network: ETHEREUM, from: OTHER, to: THIRD }),
+      logs: [
+        {
+          contractAddress: THIRD,
+          data: utils.hexZeroPad("0x07", 32),
+          topics: [
+            ERC20_TRANSFER_TOPIC,
+            utils.hexZeroPad(OTHER, 32),
+            utils.hexZeroPad(USER, 32),
+          ],
+        },
+      ],
+    } as EnrichedEVMTransaction
+
+    expect(
+      getRelevantTransactionAddresses(transaction, [
+        { address: USER, network: ETHEREUM },
+      ]),
+    ).toEqual([USER])
   })
 })
