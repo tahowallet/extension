@@ -1,6 +1,16 @@
 /* oxlint-disable no-empty-pattern */
-import { test as base, chromium, Page, Request, Worker } from "@playwright/test"
+import {
+  test as base,
+  chromium,
+  expect,
+  Page,
+  Request,
+  Worker,
+} from "@playwright/test"
+import { mkdtemp, rm } from "fs/promises"
+import { tmpdir } from "os"
 import path from "path"
+import findRecoveryPhraseTraces from "./utils/recovery-phrase-scan"
 import WalletPageHelper from "./utils/walletPageHelper"
 import AssetsHelper from "./utils/assets"
 import TransactionsHelper from "./utils/transactions"
@@ -9,6 +19,11 @@ import TransactionsHelper from "./utils/transactions"
 export { expect } from "@playwright/test"
 
 type WalletTestFixtures = {
+  /**
+   * Recovery phrases the test has used. None may be left in the browser
+   * profile when the test ends.
+   */
+  recoveryPhrases: string[]
   extensionId: string
   walletPageHelper: WalletPageHelper
   assetsHelper: AssetsHelper
@@ -29,9 +44,14 @@ export const test = base.extend<WalletTestFixtures>({
     await use(!!alive)
   },
 
-  context: async ({}, use) => {
+  recoveryPhrases: async ({}, use) => {
+    await use([])
+  },
+
+  context: async ({ recoveryPhrases }, use) => {
     const pathToExtension = path.resolve(__dirname, "../dist/chrome")
-    const context = await chromium.launchPersistentContext("", {
+    const profile = await mkdtemp(path.join(tmpdir(), "taho-e2e-"))
+    const context = await chromium.launchPersistentContext(profile, {
       // CI points this at a Chrome for Testing build newer than Playwright's
       // own; see .github/actions/install-playwright.
       executablePath: process.env.E2E_CHROME_EXECUTABLE || undefined,
@@ -55,6 +75,11 @@ export const test = base.extend<WalletTestFixtures>({
     })
     await use(context)
     await context.close()
+
+    const traces = findRecoveryPhraseTraces(profile, recoveryPhrases)
+    await rm(profile, { recursive: true, force: true })
+
+    expect(traces, "Recovery phrase found on disk").toEqual([])
   },
   backgroundPage: async ({ context, isExtensionRequest }, use) => {
     let [background] = context.serviceWorkers()
@@ -92,8 +117,16 @@ export const test = base.extend<WalletTestFixtures>({
       return isWorkerRequest || hasExtensionOrigin(request.frame().url())
     })
   },
-  walletPageHelper: async ({ page, context, extensionId }, use) => {
-    const helper = new WalletPageHelper(page, context, extensionId)
+  walletPageHelper: async (
+    { page, context, extensionId, recoveryPhrases },
+    use,
+  ) => {
+    const helper = new WalletPageHelper(
+      page,
+      context,
+      extensionId,
+      recoveryPhrases,
+    )
     await use(helper)
   },
   assetsHelper: async ({ page, walletPageHelper, context }, use) => {
