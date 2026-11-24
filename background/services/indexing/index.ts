@@ -400,6 +400,16 @@ export default class IndexingService extends BaseService<Events> {
     return searchResult
   }
 
+  /**
+   * Whether an asset is on a token list or verified by the user, going by
+   * what the wallet knows about it.
+   */
+  trustsAsset(network: EVMNetwork, asset: SmartContractFungibleAsset): boolean {
+    return isTrustedAsset(
+      this.getKnownSmartContractAsset(network, asset.contractAddress) ?? asset,
+    )
+  }
+
   /* *****************
    * PRIVATE METHODS *
    ******************* */
@@ -1240,12 +1250,16 @@ export default class IndexingService extends BaseService<Events> {
      * need to check. If it fails, we check balances for the assets below
      * through multicall.
      */
+    // Untrusted assets are only checked in full scans, the hourly pace
+    // inactive accounts get, since anyone can send them to an account.
     const assetsToCheck = fullScan
       ? // This doesn't pass assetsToTrack stored in the db as
         // it assumes they've already been cached
         this.getCachedAssets(network).filter(isSmartContractFungibleAsset)
-      : (await this.db.getAssetsToTrack()).filter((asset) =>
-          sameNetwork(asset.homeNetwork, network),
+      : (await this.db.getAssetsToTrack()).filter(
+          (asset) =>
+            sameNetwork(asset.homeNetwork, network) &&
+            this.trustsAsset(network, asset),
         )
 
     const loadTokenBalances = this.retrieveTokenBalances(

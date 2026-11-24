@@ -422,6 +422,51 @@ describe("IndexingService", () => {
       ])
     })
 
+    it("should leave untrusted tracked assets to the all-accounts sweep", async () => {
+      const account = createAddressOnNetwork()
+      const listed = createSmartContractAsset()
+      const untrusted = createSmartContractAsset({ metadata: {} })
+      const verified = createSmartContractAsset({
+        metadata: { verified: true },
+      })
+
+      await Promise.all(
+        [listed, untrusted, verified].map((asset) =>
+          indexingService.addAssetToTrack(asset),
+        ),
+      )
+      indexingService["cachedAssets"][ETHEREUM.chainID] = [
+        listed,
+        untrusted,
+        verified,
+      ]
+
+      jest
+        .spyOn(chainService, "getAccountsToTrack")
+        .mockResolvedValue([account])
+      jest
+        .spyOn(chainService, "getLatestBaseAccountBalance")
+        // oxlint-disable-next-line typescript/no-explicit-any
+        .mockImplementation(() => Promise.resolve({} as any))
+      const tokenBalanceSpy = getPrivateMethodSpy<
+        IndexingService["retrieveTokenBalances"]
+      >(indexingService, "retrieveTokenBalances").mockImplementation(() =>
+        Promise.resolve([]),
+      )
+
+      // oxlint-disable-next-line typescript/dot-notation
+      await indexingService["loadAccountBalances"](true)
+
+      const [, activeAssets] = tokenBalanceSpy.mock.calls[0]
+      expect(activeAssets).toEqual(expect.arrayContaining([listed, verified]))
+      expect(activeAssets).toHaveLength(2)
+
+      // oxlint-disable-next-line typescript/dot-notation
+      await indexingService["loadAccountBalances"](false)
+
+      expect(tokenBalanceSpy.mock.lastCall?.[1]).toContainEqual(untrusted)
+    })
+
     it("should check tracked assets when an account becomes active again", async () => {
       const account = createAddressOnNetwork()
       const tracked = createSmartContractAsset()
