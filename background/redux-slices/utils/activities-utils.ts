@@ -185,7 +185,7 @@ function asTransferFor(
   if (
     sameEVMAddress(transaction.from, account) ||
     sameEVMAddress(transaction.to, account) ||
-    annotation?.type === "asset-transfer"
+    activity.type === "asset-transfer"
   ) {
     return activity
   }
@@ -193,7 +193,7 @@ function asTransferFor(
   const transfers = getAssetTransfersForAddress(
     annotation?.subannotations,
     account,
-  )
+  ).filter(({ untrustedAsset }) => untrustedAsset !== true)
   const transfer =
     transfers.find(({ direction }) => direction === "in") ?? transfers[0]
   if (transfer === undefined) {
@@ -226,6 +226,23 @@ export const getActivity = (
   transaction: Transaction | EnrichedEVMTransaction,
   account?: HexString,
 ): Activity => {
+  // An untrusted token's transfer shows as the bare transaction.
+  if (
+    isEnrichedTransaction(transaction) &&
+    transaction.annotation?.type === "asset-transfer" &&
+    transaction.annotation.untrustedAsset
+  ) {
+    const { annotation, ...bare } = transaction
+    const activity: Activity = {
+      ...getActivity(bare as unknown as Transaction),
+      type: "contract-interaction",
+      blockTimestamp: annotation.blockTimestamp,
+    }
+    return account === undefined
+      ? activity
+      : asTransferFor(activity, transaction, account)
+  }
+
   const { to, from, blockHeight, nonce, hash, blockHash, asset } = transaction
 
   let activity: Activity = {
@@ -322,6 +339,10 @@ export function getActivityDetails(
 ): ActivityDetails {
   const { subannotations } = tx.annotation ?? {}
   const safeAddress = getExecutedSafeAddress(tx)
+  const trustedTransfersFor = (address: HexString) =>
+    getAssetTransfersForAddress(subannotations, address).filter(
+      ({ untrustedAsset }) => untrustedAsset !== true,
+    )
 
   return {
     rows: [
@@ -338,12 +359,12 @@ export function getActivityDetails(
     ],
     balanceChanges: {
       address: accountAddress,
-      transfers: getAssetTransfersForAddress(subannotations, accountAddress),
+      transfers: trustedTransfersFor(accountAddress),
     },
     ...(safeAddress !== undefined && {
       safeBalanceChanges: {
         address: safeAddress,
-        transfers: getAssetTransfersForAddress(subannotations, safeAddress),
+        transfers: trustedTransfersFor(safeAddress),
       },
     }),
   }

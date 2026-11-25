@@ -10,7 +10,10 @@ import {
   isSmartContractFungibleAsset,
   AnyAsset,
 } from "../../assets"
-import { enrichAssetAmountWithDecimalValues } from "../../redux-slices/utils/asset-utils"
+import {
+  enrichAssetAmountWithDecimalValues,
+  isTrustedAsset,
+} from "../../redux-slices/utils/asset-utils"
 
 import { normalizeEVMAddress, sameEVMAddress } from "../../lib/utils"
 
@@ -109,6 +112,7 @@ async function buildSubannotations(
           return {
             type: "asset-transfer" as const,
             ...(matchingAsset === untrackedAsset && { untrackedAsset: true }),
+            ...(!isTrustedAsset(matchingAsset) && { untrustedAsset: true }),
             assetAmount: enrichAssetAmountWithDecimalValues(
               {
                 asset: matchingAsset,
@@ -512,6 +516,9 @@ export default async function resolveTransactionAnnotation(
           ...txAnnotation,
           type: "asset-transfer",
           transactionLogoURL,
+          ...(!isTrustedAsset(matchingFungibleAsset) && {
+            untrustedAsset: true,
+          }),
           sender,
           recipient,
           assetAmount: enrichAssetAmountWithDecimalValues(
