@@ -5,7 +5,6 @@
 import { createSlice } from "@reduxjs/toolkit"
 import type { AddressOnNetwork } from "../accounts"
 import { normalizeAddressOnNetwork, normalizeEVMAddress } from "../lib/utils"
-import { transactionParticipants } from "../lib/erc20"
 import { Transaction } from "../services/chain/db"
 import type { EnrichedEVMTransaction } from "../services/enrichment"
 import type { HexString } from "../types"
@@ -78,7 +77,11 @@ const activitiesSlice = createSlice({
       {
         payload: { transactions, accounts },
       }: {
-        payload: { transactions: Transaction[]; accounts: AddressOnNetwork[] }
+        payload: {
+          /** Each transaction, with the normalized addresses it's activity for. */
+          transactions: { transaction: Transaction; forAccounts: string[] }[]
+          accounts: AddressOnNetwork[]
+        }
       },
     ) => {
       const activities: {
@@ -96,14 +99,13 @@ const activitiesSlice = createSlice({
       )
 
       // Add transactions
-      transactions.forEach((transaction) => {
+      transactions.forEach(({ transaction, forAccounts }) => {
         const { network } = transaction
-        const participants = transactionParticipants(transaction)
 
         const trackedAccounts = normalizedAccounts.filter(
           ({ address, network: activeNetwork }) =>
             network.chainID === activeNetwork.chainID &&
-            participants.has(address),
+            forAccounts.includes(address),
         )
 
         trackedAccounts.forEach(({ address, network: { chainID } }) => {

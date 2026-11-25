@@ -96,26 +96,33 @@ describe("getTokenBalances", () => {
 })
 
 describe("transactionParticipants", () => {
-  it("includes the sender, recipient, and both sides of each token transfer", () => {
-    const transaction = createAnyEVMTransaction({
-      from: "0x3333333333333333333333333333333333333333",
-      to: COLLECTION,
-    })
-    const participants = transactionParticipants({
-      ...transaction,
-      logs: [
-        {
-          contractAddress: COLLECTION,
-          data: amountData,
-          topics: TRANSFER_IN.topics.slice(0, 3),
-        },
-      ],
-    } as AnyEVMTransaction)
+  const SENDER = "0x3333333333333333333333333333333333333333"
+  const transaction = {
+    ...createAnyEVMTransaction({ from: SENDER, to: COLLECTION }),
+    logs: [
+      {
+        contractAddress: COLLECTION,
+        data: amountData,
+        topics: TRANSFER_IN.topics.slice(0, 3),
+      },
+    ],
+  } as AnyEVMTransaction
+
+  it("includes the sender, recipient, and both sides of each trusted token transfer", () => {
+    const participants = transactionParticipants(transaction, () => true)
 
     expect([...participants].sort()).toEqual(
-      ["0x3333333333333333333333333333333333333333", COLLECTION, OTHER, ACCOUNT]
+      [SENDER, COLLECTION, OTHER, ACCOUNT]
         .map((address) => address.toLowerCase())
         .sort(),
+    )
+  })
+
+  it("leaves out untrusted tokens' transfers", () => {
+    const participants = transactionParticipants(transaction, () => false)
+
+    expect([...participants].sort()).toEqual(
+      [SENDER, COLLECTION].map((address) => address.toLowerCase()).sort(),
     )
   })
 })

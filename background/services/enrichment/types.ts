@@ -87,6 +87,11 @@ export type AssetTransfer = BaseTransactionAnnotation & {
    * contract just for this annotation, so its symbol is unvetted.
    */
   untrackedAsset?: boolean
+  /**
+   * The asset is neither baseline trusted nor verified, so the transfer is
+   * kept out of activity.
+   */
+  untrustedAsset?: boolean
   assetAmount: AnyAssetAmount & AssetDecimalAmount
   recipient: EnrichedAddressOnNetwork
   sender: EnrichedAddressOnNetwork

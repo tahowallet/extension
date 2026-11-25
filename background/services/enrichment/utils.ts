@@ -9,7 +9,11 @@ import { SmartContractFungibleAsset } from "../../assets"
 import NameService from "../name"
 import type { EIP712TypedData, HexString } from "../../types"
 import { EIP2612TypedData } from "../../utils/signing"
-import { ERC20TransferLog, transactionParticipants } from "../../lib/erc20"
+import {
+  ERC20TransferLog,
+  TokenTrustCheck,
+  transactionParticipants,
+} from "../../lib/erc20"
 import { normalizeEVMAddress, sameEVMAddress } from "../../lib/utils"
 import type { AddressOnNetwork } from "../../accounts"
 import type { NameResolverSystem } from "../name"
@@ -154,13 +158,26 @@ export function getSender(transaction: EnrichedEVMTransaction): {
   }
 }
 
+/**
+ * The tracked accounts a transaction is activity for. A transfer of an
+ * untrusted token makes no one but the transaction's own sender and recipient
+ * relevant.
+ */
 export function getRelevantTransactionAddresses(
   transaction: EnrichedEVMTransaction,
   trackedAccounts: AddressOnNetwork[],
+  trustsToken: TokenTrustCheck,
 ): string[] {
-  const { address: recipientAddress } = getRecipient(transaction)
-  const { address: senderAddress } = getSender(transaction)
-  const participants = transactionParticipants(transaction)
+  const untrusted =
+    transaction.annotation?.type === "asset-transfer" &&
+    transaction.annotation.untrustedAsset === true
+  const { address: recipientAddress } = untrusted
+    ? { address: transaction.to }
+    : getRecipient(transaction)
+  const { address: senderAddress } = untrusted
+    ? { address: transaction.from }
+    : getSender(transaction)
+  const participants = transactionParticipants(transaction, trustsToken)
 
   return trackedAccounts
     .filter(
@@ -190,6 +207,8 @@ export type AssetTransferForAddress = {
   }
   /** See `AssetTransfer.untrackedAsset`. */
   untrackedAsset?: boolean
+  /** See `AssetTransfer.untrustedAsset`. */
+  untrustedAsset?: boolean
 }
 
 /**
@@ -222,6 +241,7 @@ export function getAssetTransfersForAddress(
             }),
           },
           ...(subannotation.untrackedAsset && { untrackedAsset: true }),
+          ...(subannotation.untrustedAsset && { untrustedAsset: true }),
           assetSymbol: subannotation.assetAmount.asset.symbol,
           assetLogoUrl: subannotation.assetAmount.asset.metadata?.logoURL,
           localizedDecimalAmount:

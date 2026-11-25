@@ -1,7 +1,11 @@
 import { TransactionResponse } from "@ethersproject/providers"
 import { UnsignedTransaction } from "ethers/lib/utils"
 import logger from "../../lib/logger"
-import { mentionsAddress, transactionParticipants } from "../../lib/erc20"
+import {
+  mentionsAddress,
+  TokenTrustCheck,
+  transactionParticipants,
+} from "../../lib/erc20"
 import type { HexString, NormalizedEVMAddress, UNIXTime } from "../../types"
 import type { AccountBalance, AddressOnNetwork } from "../../accounts"
 import {
@@ -256,8 +260,8 @@ export default class ChainService extends BaseService<Events> {
   /** Chains being tracked, in the order tracking started. */
   private trackedChainIDs: string[] = []
 
-  #trustsAsset:
-    | ((network: EVMNetwork, asset: SmartContractFungibleAsset) => boolean)
+  #trustsToken:
+    | ((network: EVMNetwork, contractAddress: HexString) => boolean)
     | undefined
 
   private get trackedNetworks(): EVMNetwork[] {
@@ -367,7 +371,10 @@ export default class ChainService extends BaseService<Events> {
       getBlockData: (network, blockHash) =>
         this.getBlockData(network, blockHash),
       emitTransaction: async (transaction) => {
-        const participants = transactionParticipants(transaction)
+        const participants = transactionParticipants(
+          transaction,
+          this.trustsToken(transaction.network),
+        )
         const forAccounts = (await this.getAccountsToTrack())
           .map(({ address }) => normalizeEVMAddress(address))
           .filter((address) => participants.has(address))
@@ -400,7 +407,7 @@ export default class ChainService extends BaseService<Events> {
       enqueueTransactionLookup: (network, hash, firstSeen, priority) =>
         this.enqueueTransactionLookup(network, hash, firstSeen, priority),
       trustsAsset: (network, asset) =>
-        this.#trustsAsset?.(network, asset) ?? true,
+        this.#trustsToken?.(network, asset.contractAddress) ?? true,
       emitAssetTransfers: (addressNetwork, assetTransfers) =>
         this.emitter.emit("assetTransfers", { addressNetwork, assetTransfers }),
       emitNFTTransfers: (addressNetwork, nftTransfers) =>
@@ -930,17 +937,24 @@ export default class ChainService extends BaseService<Events> {
   }
 
   /**
-   * Installs the check for whether an asset is trusted. Transactions behind
-   * transfers in of untrusted assets are deferred until the asset is
-   * verified; without a check, every asset is trusted.
+   * Installs the check for whether a token is trusted. Transactions behind
+   * transfers in of untrusted tokens are deferred until the token is
+   * verified, and untrusted tokens' transfers never make a transaction an
+   * account's activity.
    */
-  setAssetTrustCheck(
-    trustsAsset: (
-      network: EVMNetwork,
-      asset: SmartContractFungibleAsset,
-    ) => boolean,
+  setTokenTrustCheck(
+    trustsToken: (network: EVMNetwork, contractAddress: HexString) => boolean,
   ): void {
-    this.#trustsAsset = trustsAsset
+    this.#trustsToken = trustsToken
+  }
+
+  /**
+   * Whether a token on the network is trusted. Without a trust check, no
+   * token is.
+   */
+  trustsToken(network: EVMNetwork): TokenTrustCheck {
+    return (contractAddress) =>
+      this.#trustsToken?.(network, contractAddress) ?? false
   }
 
   /**
@@ -1161,10 +1175,13 @@ export default class ChainService extends BaseService<Events> {
       await this.db.getTransactionsForNetwork(network)
 
     const normalizedAddress = normalizeEVMAddress(address)
+    const trustsToken = this.trustsToken(network)
     const transactions = transactionsForNetwork.filter(
       (transaction) =>
         mentionsAddress(transaction, normalizedAddress) &&
-        transactionParticipants(transaction).has(normalizedAddress),
+        transactionParticipants(transaction, trustsToken).has(
+          normalizedAddress,
+        ),
     )
 
     this.emitter.emit("initializeActivitiesForAccount", {

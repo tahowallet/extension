@@ -161,6 +161,12 @@ export default class IndexingService extends BaseService<Events> {
       Object.keys(NETWORK_BY_CHAIN_ID).map((network) => [network, []]),
     )
 
+  /** Each network's cached tokens, by lowercased contract address. */
+  private cachedTokensByAddress: Record<
+    EVMNetwork["chainID"],
+    Map<string, SmartContractFungibleAsset>
+  > = {}
+
   /**
    * Create a new IndexingService. The service isn't initialized until
    * startService() is called and resolved.
@@ -369,12 +375,27 @@ export default class IndexingService extends BaseService<Events> {
       await this.preferenceService.getTokenListPreferences()
     const tokenLists = await this.db.getLatestTokenLists(tokenListPrefs.urls)
 
-    this.cachedAssets[network.chainID] = mergeAssets<FungibleAsset>(
+    const assets = mergeAssets<FungibleAsset>(
       [network.baseAsset],
       trackedAssets,
       customAssets,
       networkAssetsFromLists(network, tokenLists),
     )
+    const tokensByAddress = new Map<string, SmartContractFungibleAsset>()
+    assets.forEach((asset) => {
+      if (
+        isSmartContractFungibleAsset(asset) &&
+        sameNetwork(asset.homeNetwork, network)
+      ) {
+        const key = asset.contractAddress.toLowerCase()
+        // The first match wins, as a search of the cached assets would find.
+        if (!tokensByAddress.has(key)) {
+          tokensByAddress.set(key, asset)
+        }
+      }
+    })
+    this.cachedAssets[network.chainID] = assets
+    this.cachedTokensByAddress[network.chainID] = tokensByAddress
   }
 
   /**
@@ -388,16 +409,9 @@ export default class IndexingService extends BaseService<Events> {
     network: EVMNetwork,
     contractAddress: HexString,
   ): SmartContractFungibleAsset | undefined {
-    const knownAssets = this.getCachedAssets(network)
-
-    const searchResult = knownAssets.find(
-      (asset): asset is SmartContractFungibleAsset =>
-        isSmartContractFungibleAsset(asset) &&
-        sameNetwork(asset.homeNetwork, network) &&
-        sameEVMAddress(asset.contractAddress, contractAddress),
+    return this.cachedTokensByAddress[network.chainID]?.get(
+      contractAddress.toLowerCase(),
     )
-
-    return searchResult
   }
 
   /**
@@ -408,6 +422,20 @@ export default class IndexingService extends BaseService<Events> {
     return isTrustedAsset(
       this.getKnownSmartContractAsset(network, asset.contractAddress) ?? asset,
     )
+  }
+
+  /** Resolves once token lists are loaded and assets are cached. */
+  assetsReady(): Promise<void> {
+    return this.#assetsReady.promise
+  }
+
+  /**
+   * Whether the token at the address is one the wallet knows and trusts.
+   * Before {@link assetsReady}, a trusted token can look untrusted.
+   */
+  trustsToken(network: EVMNetwork, contractAddress: HexString): boolean {
+    const known = this.getKnownSmartContractAsset(network, contractAddress)
+    return known !== undefined && isTrustedAsset(known)
   }
 
   /* *****************

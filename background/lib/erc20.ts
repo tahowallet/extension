@@ -201,6 +201,9 @@ export function parseLogsForERC20Transfers(logs: EVMLog[]): ERC20TransferLog[] {
     .filter((info): info is ERC20TransferLog => typeof info !== "undefined")
 }
 
+/** Whether a token, by contract address, is trusted. */
+export type TokenTrustCheck = (contractAddress: HexString) => boolean
+
 /**
  * Whether the address is the transaction's sender or recipient, or appears in
  * any of its logs' topics. A cheap check to run before
@@ -223,11 +226,14 @@ export function mentionsAddress(
 
 /**
  * The normalized addresses a transaction involves: its sender and recipient,
- * and the sender and recipient of each ERC-20 transfer its logs show, which
- * is how a token sent to an address shows up.
+ * and the sender and recipient of each trusted token's ERC-20 transfer its
+ * logs show, which is how a token sent to an address shows up. Anyone can
+ * mint a token that logs transfers to or from any address, so untrusted
+ * tokens' transfers don't count.
  */
 export function transactionParticipants(
   transaction: AnyEVMTransaction,
+  trustsToken: TokenTrustCheck,
 ): Set<HexString> {
   const logs = "logs" in transaction ? (transaction.logs ?? []) : []
   return new Set(
@@ -235,10 +241,8 @@ export function transactionParticipants(
       transaction.from,
       transaction.to,
       ...parseLogsForERC20Transfers(logs).flatMap(
-        ({ senderAddress, recipientAddress }) => [
-          senderAddress,
-          recipientAddress,
-        ],
+        ({ contractAddress, senderAddress, recipientAddress }) =>
+          trustsToken(contractAddress) ? [senderAddress, recipientAddress] : [],
       ),
     ].flatMap((address) =>
       address === undefined || address === null

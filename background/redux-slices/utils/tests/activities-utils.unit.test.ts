@@ -159,4 +159,57 @@ describe("getActivity", () => {
       "contract-interaction",
     )
   })
+
+  const untrusted: AssetTransfer = {
+    ...safeOutflow,
+    assetAmount: {
+      ...safeOutflow.assetAmount,
+      asset: createSmartContractAsset({ symbol: "SPAM" }),
+    },
+    untrustedAsset: true,
+  }
+
+  it("never shows an untrusted token's transfer, or counts it", () => {
+    const tx = transaction("0x12345678")
+    const activity = getActivity(
+      {
+        ...tx,
+        annotation: tx.annotation && {
+          ...tx.annotation,
+          subannotations: [untrusted, safeOutflow, untrusted],
+        },
+      },
+      RECIPIENT,
+    )
+
+    expect(activity.assetSymbol).toEqual("MYST")
+    expect(activity.otherTransferCount).toBeUndefined()
+  })
+
+  it("shows an untrusted token's transfer call as the bare transaction", () => {
+    const activity = getActivity(
+      { ...transaction("0xa9059cbb"), annotation: untrusted },
+      EXECUTOR,
+    )
+
+    expect(activity.type).toEqual("contract-interaction")
+    expect(activity.assetSymbol).toEqual(ETHEREUM.baseAsset.symbol)
+    expect(activity.recipient.address).toEqual(SAFE)
+  })
+
+  it("leaves untrusted tokens out of an activity's balance changes", () => {
+    const tx = transaction(execTransaction)
+    const { balanceChanges } = getActivityDetails(
+      {
+        ...tx,
+        annotation: tx.annotation && {
+          ...tx.annotation,
+          subannotations: [untrusted],
+        },
+      },
+      RECIPIENT,
+    )
+
+    expect(balanceChanges.transfers).toEqual([])
+  })
 })
