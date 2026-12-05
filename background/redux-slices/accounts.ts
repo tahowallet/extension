@@ -13,6 +13,7 @@ import {
 import { DomainName, HexString, URI } from "../types"
 import { normalizeEVMAddress } from "../lib/utils"
 import { AccountSigner, ControlCompatibility } from "../services/signing"
+import { chainIsDroppedBy, setEVMNetworks } from "./utils/network-list"
 
 /**
  * The set of available UI account types. These may or may not map 1-to-1 to
@@ -316,6 +317,21 @@ const accountSlice = createSlice({
         ens: { ...baseAccountData.ens, name },
       }
     },
+    clearAccountName: (
+      immerState,
+      { payload: { address, network } }: { payload: AddressOnNetwork },
+    ) => {
+      const accountData =
+        immerState.accountsData.evm[network.chainID]?.[
+          normalizeEVMAddress(address)
+        ]
+
+      if (accountData === undefined || accountData === "loading") {
+        return
+      }
+
+      delete accountData.ens.name
+    },
     updateENSAvatar: (
       immerState,
       {
@@ -374,6 +390,18 @@ const accountSlice = createSlice({
       immerState.controlCompatibility = payload
     },
   },
+  extraReducers: (builder) => {
+    // Drops accounts on chains that have left the network list. See
+    // chainIsDroppedBy for which chains those are.
+    builder.addCase(setEVMNetworks, (immerState, { payload }) => {
+      const isDropped = chainIsDroppedBy(payload)
+      Object.keys(immerState.accountsData.evm)
+        .filter(isDropped)
+        .forEach((chainID) => {
+          delete immerState.accountsData.evm[chainID]
+        })
+    })
+  },
 })
 
 export const {
@@ -381,6 +409,7 @@ export const {
   loadAccount,
   updateAccountBalance,
   updateAccountName,
+  clearAccountName,
   updateENSAvatar,
   removeAssetReferences,
   removeChainBalances,
@@ -442,9 +471,8 @@ export const addAddressNetwork = createBackgroundAsyncThunk(
 
 export const addOrEditAddressName = createBackgroundAsyncThunk(
   "account/addOrEditAddressName",
-  async (payload: AddressOnNetwork & { name: string }, { extra: { main } }) => {
-    await main.addOrEditAddressName(payload)
-  },
+  async (payload: AddressOnNetwork & { name: string }, { extra: { main } }) =>
+    main.addOrEditAddressName(payload),
 )
 
 export const removeAccount = createBackgroundAsyncThunk(

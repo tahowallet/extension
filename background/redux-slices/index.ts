@@ -1,6 +1,7 @@
-import { combineReducers } from "redux"
+import { AnyAction, combineReducers } from "redux"
 
 import accountsReducer from "./accounts"
+import addressBookReducer from "./address-book"
 import assetsReducer from "./assets"
 import activitiesReducer from "./activities"
 import internalSignerReducer from "./internal-signer"
@@ -16,9 +17,11 @@ import signingReducer from "./signing"
 import earnReducer from "./earn"
 import nftsReducer from "./nfts"
 import pricesReducer from "./prices"
+import { withoutUnlistedChainWrites } from "./listed-chains"
 
 const mainReducer = combineReducers({
   account: accountsReducer,
+  addressBook: addressBookReducer,
   assets: assetsReducer,
   activities: activitiesReducer,
   internalSigner: internalSignerReducer,
@@ -36,6 +39,22 @@ const mainReducer = combineReducers({
   prices: pricesReducer,
 })
 
-export default mainReducer
-
 export type RootState = ReturnType<typeof mainReducer>
+
+/**
+ * Reduces actions like the combined slice reducers do, except that writes for
+ * chains missing from the network list are dropped first. See
+ * {@link withoutUnlistedChainWrites} for why.
+ */
+const rootReducer = (
+  state: RootState | undefined,
+  action: AnyAction,
+): RootState => {
+  const listedAction = withoutUnlistedChainWrites(state, action)
+  if (listedAction === undefined && state !== undefined) {
+    return state
+  }
+  return mainReducer(state, listedAction ?? action)
+}
+
+export default rootReducer
