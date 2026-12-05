@@ -523,6 +523,8 @@ describe("IndexingService", () => {
     const funded = createSmartContractAsset()
 
     const lookUpBalances = async () => {
+      // The chain service isn't started, so it has no network list.
+      jest.spyOn(chainService, "isSupportedChain").mockReturnValue(true)
       jest.spyOn(chainService.assetData, "getTokenBalances").mockResolvedValue({
         balances: [held, notHeld, funded].map((asset) => ({
           smartContract: {

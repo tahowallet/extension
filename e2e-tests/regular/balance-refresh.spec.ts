@@ -133,12 +133,14 @@ test.describe("Balance refresh across service worker restarts", () => {
     for (const alarm of after) {
       const old = before.find(({ name }) => name === alarm.name)
       const periodMs = (alarm.periodInMinutes ?? 0) * MINUTE_MS
-      // An alarm that ran in the meantime moved on by whole periods; a
-      // re-created one starts again from now.
+      // An alarm that ran in the meantime moved on by whole periods, and a
+      // one-shot alarm didn't move; a re-created one starts again from now.
       const moved = alarm.scheduledTime - (old?.scheduledTime ?? 0)
       expect(moved, alarm.name).toBeGreaterThanOrEqual(0)
       expect(
-        Math.abs(moved - Math.round(moved / periodMs) * periodMs),
+        periodMs === 0
+          ? moved
+          : Math.abs(moved - Math.round(moved / periodMs) * periodMs),
         alarm.name,
       ).toBeLessThan(2000)
     }
