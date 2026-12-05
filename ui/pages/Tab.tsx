@@ -5,7 +5,9 @@ import { Store } from "webext-redux"
 import Container from "../components/BrowserTab/BrowserTabContainer"
 import ThemeSync from "../components/Core/ThemeSync"
 import Snackbar from "../components/Snackbar/Snackbar"
+import { FeatureFlags, isEnabled } from "@tallyho/tally-background/features"
 import TabbedOnboardingRoot from "./Onboarding/Tabbed/Root"
+import TabNotFound from "./TabNotFound"
 
 import FullTabRoot from "./FullTab/FullTabRoot"
 
@@ -25,7 +27,13 @@ export default function Tab({ store }: { store: Store }): ReactElement {
                 <TabbedOnboardingRoot />
               </Route>
               <Route>
-                <FullTabRoot />
+                {/* Every other path is the full-tab view, which only ships
+                    where SUPPORT_FULL_TAB is on, as in beta builds. */}
+                {isEnabled(FeatureFlags.SUPPORT_FULL_TAB) ? (
+                  <FullTabRoot />
+                ) : (
+                  <TabNotFound />
+                )}
               </Route>
             </Switch>
           </HashRouter>

@@ -7,6 +7,7 @@ import {
 } from "@tallyho/tally-background/redux-slices/selectors"
 import { networkSupportsSwaps } from "@tallyho/tally-background/lib/0x-swap"
 import { EVMNetwork } from "@tallyho/tally-background/networks"
+import { FeatureFlags, isEnabled } from "@tallyho/tally-background/features"
 import { useTranslation } from "react-i18next"
 import browser from "webextension-polyfill"
 import TabBarIconButton from "./TabBarIconButton"
@@ -93,13 +94,15 @@ export default function TabBar(): ReactElement {
             showNotifications={hasNotifications(path)}
           />
         ))}
-      <TabBarIconButton
-        icon="full_tab"
-        title={t("tabs.expand")}
-        onClick={() => {
-          void openFullTab()
-        }}
-      />
+      {isEnabled(FeatureFlags.SUPPORT_FULL_TAB) && (
+        <TabBarIconButton
+          icon="full_tab"
+          title={t("tabs.expand")}
+          onClick={() => {
+            void openFullTab()
+          }}
+        />
+      )}
       <style jsx>
         {`
           nav {
