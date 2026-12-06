@@ -1,11 +1,7 @@
 import { TransactionResponse } from "@ethersproject/providers"
 import { UnsignedTransaction } from "ethers/lib/utils"
 import logger from "../../lib/logger"
-import {
-  mentionsAddress,
-  TokenTrustCheck,
-  transactionParticipants,
-} from "../../lib/erc20"
+import { mentionsAddress } from "../../lib/erc20"
 import type { HexString, NormalizedEVMAddress, UNIXTime } from "../../types"
 import type { AccountBalance, AddressOnNetwork } from "../../accounts"
 import {
@@ -260,10 +256,6 @@ export default class ChainService extends BaseService<Events> {
   /** Chains being tracked, in the order tracking started. */
   private trackedChainIDs: string[] = []
 
-  #trustsToken:
-    | ((network: EVMNetwork, contractAddress: HexString) => boolean)
-    | undefined
-
   private get trackedNetworks(): EVMNetwork[] {
     return this.trackedChainIDs.flatMap((chainID) => {
       const network = this.networkSettings.networkFor(chainID)
@@ -299,7 +291,7 @@ export default class ChainService extends BaseService<Events> {
         handler: () => {
           this.assetTransferScanner.scanHistoricTransfers()
           // Logs its own failures.
-          void this.assetTransferScanner.continueTokenTransferSearches()
+          void this.assetTransferScanner.continueTokenTransferBackfills()
         },
         runAtStart: false,
       },
@@ -371,13 +363,13 @@ export default class ChainService extends BaseService<Events> {
       getBlockData: (network, blockHash) =>
         this.getBlockData(network, blockHash),
       emitTransaction: async (transaction) => {
-        const participants = transactionParticipants(
-          transaction,
-          this.trustsToken(transaction.network),
-        )
         const forAccounts = (await this.getAccountsToTrack())
           .map(({ address }) => normalizeEVMAddress(address))
-          .filter((address) => participants.has(address))
+          .filter(
+            (address) =>
+              sameEVMAddress(transaction.from, address) ||
+              sameEVMAddress(transaction.to, address),
+          )
         this.emitter.emit("transaction", { transaction, forAccounts })
       },
     })
@@ -406,8 +398,6 @@ export default class ChainService extends BaseService<Events> {
         this.providerForNetwork(network)?.refusesEverywhere(method) ?? false,
       enqueueTransactionLookup: (network, hash, firstSeen, priority) =>
         this.enqueueTransactionLookup(network, hash, firstSeen, priority),
-      trustsAsset: (network, asset) =>
-        this.#trustsToken?.(network, asset.contractAddress) ?? true,
       emitAssetTransfers: (addressNetwork, assetTransfers) =>
         this.emitter.emit("assetTransfers", { addressNetwork, assetTransfers }),
       emitNFTTransfers: (addressNetwork, nftTransfers) =>
@@ -937,37 +927,28 @@ export default class ChainService extends BaseService<Events> {
   }
 
   /**
-   * Installs the check for whether a token is trusted. Transactions behind
-   * transfers in of untrusted tokens are deferred until the token is
-   * verified, and untrusted tokens' transfers never make a transaction an
-   * account's activity.
+   * Queues lookups for an account's transactions that aren't saved yet.
    */
-  setTokenTrustCheck(
-    trustsToken: (network: EVMNetwork, contractAddress: HexString) => boolean,
-  ): void {
-    this.#trustsToken = trustsToken
+  async enqueueTransactionLookups(
+    addressNetwork: AddressOnNetwork,
+    hashes: HexString[],
+  ): Promise<void> {
+    await this.assetTransferScanner.enqueueUnsaved(addressNetwork, hashes)
   }
 
   /**
-   * Whether a token on the network is trusted. Without a trust check, no
-   * token is.
+   * Looks up the transactions that sent a token to each tracked account on
+   * its network. Failures are logged.
    */
-  trustsToken(network: EVMNetwork): TokenTrustCheck {
-    return (contractAddress) =>
-      this.#trustsToken?.(network, contractAddress) ?? false
-  }
-
-  /**
-   * Looks up the transactions that moved a newly verified token into tracked
-   * accounts, which were skipped while it was untrusted. Failures are logged.
-   */
-  async scanTransfersOf(asset: SmartContractFungibleAsset): Promise<void> {
+  async backfillTokenTransfers(
+    asset: SmartContractFungibleAsset,
+  ): Promise<void> {
     const accounts = (await this.getAccountsToTrack()).filter(
       ({ network }) => network.chainID === asset.homeNetwork.chainID,
     )
     const results = await Promise.allSettled(
       accounts.map((addressNetwork) =>
-        this.assetTransferScanner.scanTokenTransfersFor(
+        this.assetTransferScanner.backfillTokenTransfers(
           addressNetwork,
           asset.contractAddress,
         ),
@@ -980,11 +961,11 @@ export default class ChainService extends BaseService<Events> {
     )
   }
 
-  /** Stops searching for the transfers of a token the user hid. */
-  async stopTransferSearchesFor(
+  /** Stops backfilling the transfers of a token the user hid. */
+  async stopTokenTransferBackfills(
     asset: SmartContractFungibleAsset,
   ): Promise<void> {
-    await this.db.deleteTokenTransferSearchesFor(
+    await this.db.deleteTokenTransferBackfillsFor(
       asset.homeNetwork.chainID,
       normalizeEVMAddress(asset.contractAddress),
     )
@@ -1169,20 +1150,12 @@ export default class ChainService extends BaseService<Events> {
     this.transactionTracker.startLookups()
   }
 
+  /** Emits the account's saved transactions that mention its address. */
   async emitSavedTransactions(account: AddressOnNetwork): Promise<void> {
     const { address, network } = account
-    const transactionsForNetwork =
+    const transactions = (
       await this.db.getTransactionsForNetwork(network)
-
-    const normalizedAddress = normalizeEVMAddress(address)
-    const trustsToken = this.trustsToken(network)
-    const transactions = transactionsForNetwork.filter(
-      (transaction) =>
-        mentionsAddress(transaction, normalizedAddress) &&
-        transactionParticipants(transaction, trustsToken).has(
-          normalizedAddress,
-        ),
-    )
+    ).filter((transaction) => mentionsAddress(transaction, address))
 
     this.emitter.emit("initializeActivitiesForAccount", {
       transactions,

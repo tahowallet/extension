@@ -19,6 +19,7 @@ mock.module("@ethersproject/web", () => {
 
 import IndexingService from ".."
 import type { AccountBalance } from "../../../accounts"
+import type { AssetTransfer } from "../../../assets"
 import { ETHEREUM, OPTIMISM, USD } from "../../../constants"
 import logger from "../../../lib/logger"
 import * as priceOracle from "../../../lib/priceOracle"
@@ -497,6 +498,48 @@ describe("IndexingService", () => {
 
       expect(tokenBalanceSpy).toHaveBeenCalledTimes(1)
       expect(tokenBalanceSpy).toHaveBeenCalledWith(account, [tracked])
+    })
+
+    it("looks up transfers in only for trusted tokens", async () => {
+      const account = createAddressOnNetwork()
+      const trusted = createSmartContractAsset()
+      const untrusted = createSmartContractAsset()
+      const stranger = createAddressOnNetwork().address
+      const transfer = (
+        txHash: string,
+        asset: typeof trusted,
+        from: string,
+      ): AssetTransfer => ({
+        network: ETHEREUM,
+        assetAmount: { asset, amount: 1n },
+        from,
+        to: account.address,
+        dataSource: "local",
+        txHash,
+      })
+
+      jest.spyOn(indexingService, "assetsReady").mockResolvedValue(undefined)
+      jest
+        .spyOn(indexingService, "trustsToken")
+        .mockImplementation(
+          (_, contractAddress) => contractAddress === trusted.contractAddress,
+        )
+      const enqueue = jest
+        .spyOn(chainService, "enqueueTransactionLookups")
+        .mockResolvedValue(undefined)
+
+      // oxlint-disable-next-line typescript/dot-notation
+      await indexingService["connectChainServiceEvents"]()
+      await chainService.emitter.emit("assetTransfers", {
+        addressNetwork: account,
+        assetTransfers: [
+          transfer("0xtrusted", trusted, stranger),
+          transfer("0xspam", untrusted, stranger),
+          transfer("0xsent", untrusted, account.address),
+        ],
+      })
+
+      expect(enqueue).toHaveBeenCalledWith(account, ["0xtrusted"])
     })
 
     it("should query erc20 balances specifying token addresses", async () => {

@@ -1,6 +1,8 @@
 import logger from "../../lib/logger"
 import type { HexString } from "../../types"
-import { EVMNetwork, sameNetwork } from "../../networks"
+import { AnyEVMTransaction, EVMNetwork, sameNetwork } from "../../networks"
+import { transactionParticipants } from "../../lib/erc20"
+import type { Transaction } from "../chain/db"
 import type { AccountBalance, AddressOnNetwork } from "../../accounts"
 import {
   AnyAsset,
@@ -103,6 +105,19 @@ interface Events extends ServiceLifecycleEvents {
   }
   refreshAsset: SmartContractFungibleAsset
   removeAssetData: SmartContractFungibleAsset
+  /**
+   * Saved transactions to show as activity at startup, each with the
+   * normalized addresses it's activity for.
+   */
+  initializeActivities: {
+    transactions: { transaction: Transaction; forAccounts: string[] }[]
+    accounts: AddressOnNetwork[]
+  }
+  /** A newly tracked account's saved transactions that are its activity. */
+  initializeActivitiesForAccount: {
+    transactions: Transaction[]
+    account: AddressOnNetwork
+  }
 }
 
 function allowVerifyAssetByManualImport(
@@ -223,6 +238,35 @@ export default class IndexingService extends BaseService<Events> {
         handler: () => this.scheduleUpdateAssetsPrices(),
       },
     })
+
+    // The chain service emits saved transactions while it starts, which can
+    // be before this service starts.
+    this.chainService.emitter.on(
+      "initializeActivities",
+      async ({ transactions, accounts }) => {
+        await this.assetsReady()
+        this.emitter.emit("initializeActivities", {
+          accounts,
+          transactions: transactions.map((transaction) => ({
+            transaction,
+            forAccounts: [...this.trustedTransactionParticipants(transaction)],
+          })),
+        })
+      },
+    )
+    this.chainService.emitter.on(
+      "initializeActivitiesForAccount",
+      async ({ transactions, account }) => {
+        await this.assetsReady()
+        const address = normalizeEVMAddress(account.address)
+        this.emitter.emit("initializeActivitiesForAccount", {
+          account,
+          transactions: transactions.filter((transaction) =>
+            this.trustedTransactionParticipants(transaction).has(address),
+          ),
+        })
+      },
+    )
   }
 
   override async internalStartService(): Promise<void> {
@@ -438,6 +482,19 @@ export default class IndexingService extends BaseService<Events> {
     return known !== undefined && isTrustedAsset(known)
   }
 
+  /**
+   * A transaction's sender and recipient, plus both sides of its trusted
+   * tokens' transfers. Anyone can deploy a token that logs transfers to or
+   * from any address, so other tokens' transfers are ignored.
+   */
+  private trustedTransactionParticipants(
+    transaction: AnyEVMTransaction,
+  ): Set<HexString> {
+    return transactionParticipants(transaction, ({ contractAddress }) =>
+      this.trustsToken(transaction.network, contractAddress),
+    )
+  }
+
   /* *****************
    * PRIVATE METHODS *
    ******************* */
@@ -573,6 +630,22 @@ export default class IndexingService extends BaseService<Events> {
             )
           }
         })
+
+        // The chain service already looks up what the account sent. Anyone
+        // can send any token, so incoming transfers are looked up only for
+        // trusted tokens, and for others once they're verified.
+        await this.assetsReady()
+        await this.chainService.enqueueTransactionLookups(
+          addressNetwork,
+          assetTransfers
+            .filter(
+              ({ from, assetAmount: { asset } }) =>
+                isSmartContractFungibleAsset(asset) &&
+                !sameEVMAddress(from, addressNetwork.address) &&
+                this.trustsToken(addressNetwork.network, asset.contractAddress),
+            )
+            .map(({ txHash }) => txHash),
+        )
       },
     )
 

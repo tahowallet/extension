@@ -170,7 +170,6 @@ import {
 import { selectActivitesHashesForEnrichment } from "../../redux-slices/selectors"
 import { getActivityDetails } from "../../redux-slices/utils/activities-utils"
 import { getRelevantTransactionAddresses } from "../enrichment/utils"
-import { transactionParticipants } from "../../lib/erc20"
 import { AccountSignerWithId } from "../../signing"
 import {
   AnyAssetMetadata,
@@ -732,7 +731,6 @@ export default class ReduxService extends BaseService<never> {
           forAccounts: getRelevantTransactionAddresses(
             enrichedTransaction,
             accountsToTrack,
-            this.chainService.trustsToken(addressNetwork.network),
           ),
         }),
       )
@@ -742,48 +740,28 @@ export default class ReduxService extends BaseService<never> {
   async connectChainService(): Promise<void> {
     // Initialize activities for all accounts once on and then
     // initialize for each account when it is needed
-    this.chainService.emitter.on(
-      "initializeActivities",
-      async ({ transactions, accounts }) => {
-        // Token trust comes from the indexing service's assets.
-        await this.indexingService.assetsReady()
-        this.store.dispatch(
-          initializeActivities({
-            accounts,
-            transactions: transactions.map((transaction) => ({
-              transaction,
-              forAccounts: [
-                ...transactionParticipants(
-                  transaction,
-                  this.chainService.trustsToken(transaction.network),
-                ),
-              ],
-            })),
-          }),
-        )
-        await this.enrichActivitiesForSelectedAccount()
+    this.indexingService.emitter.on("initializeActivities", async (payload) => {
+      this.store.dispatch(initializeActivities(payload))
+      await this.enrichActivitiesForSelectedAccount()
 
-        this.chainService.emitter.on(
-          "initializeActivitiesForAccount",
-          async (payloadForAccount) => {
-            this.store.dispatch(
-              initializeActivitiesForAccount(payloadForAccount),
-            )
-            await this.enrichActivitiesForSelectedAccount()
-          },
-        )
+      this.indexingService.emitter.on(
+        "initializeActivitiesForAccount",
+        async (payloadForAccount) => {
+          this.store.dispatch(initializeActivitiesForAccount(payloadForAccount))
+          await this.enrichActivitiesForSelectedAccount()
+        },
+      )
 
-        // Set up initial state.
-        const existingAccounts = await this.chainService.getAccountsToTrack()
-        existingAccounts.forEach((addressNetwork) => {
-          // Mark as loading and wire things up.
-          this.store.dispatch(loadAccount(addressNetwork))
-        })
+      // Set up initial state.
+      const existingAccounts = await this.chainService.getAccountsToTrack()
+      existingAccounts.forEach((addressNetwork) => {
+        // Mark as loading and wire things up.
+        this.store.dispatch(loadAccount(addressNetwork))
+      })
 
-        // Set up Island Monitoring
-        await this.islandService.startMonitoringIfNeeded()
-      },
-    )
+      // Set up Island Monitoring
+      await this.islandService.startMonitoringIfNeeded()
+    })
 
     // Wire up chain service to account slice.
     this.chainService.emitter.on(
@@ -1026,10 +1004,6 @@ export default class ReduxService extends BaseService<never> {
   }
 
   async connectIndexingService(): Promise<void> {
-    this.chainService.setTokenTrustCheck((network, contractAddress) =>
-      this.indexingService.trustsToken(network, contractAddress),
-    )
-
     // The store is the persisted record of what each account holds.
     this.indexingService.setBalanceHeldCheck(({ address, network }, asset) => {
       const accountData =
@@ -2006,13 +1980,13 @@ export default class ReduxService extends BaseService<never> {
     await this.indexingService.updateAssetMetadata(asset, metadata)
     if (metadata.verified === true) {
       // Logs its own failures.
-      void this.chainService.scanTransfersOf(asset)
+      void this.chainService.backfillTokenTransfers(asset)
     }
   }
 
   async hideAsset(asset: SmartContractFungibleAsset): Promise<void> {
     await this.indexingService.hideAsset(asset)
-    await this.chainService.stopTransferSearchesFor(asset)
+    await this.chainService.stopTokenTransferBackfills(asset)
   }
 
   getAddNetworkRequestDetails(requestId: string): AddChainRequestData {
@@ -2203,7 +2177,7 @@ export default class ReduxService extends BaseService<never> {
     const imported = await this.indexingService.importCustomToken(asset)
     if (imported) {
       // Logs its own failures.
-      void this.chainService.scanTransfersOf(asset)
+      void this.chainService.backfillTokenTransfers(asset)
     }
     return imported
   }
