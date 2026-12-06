@@ -227,6 +227,7 @@ async function getTransferLogs(
   fromBlock: number,
   toBlock: number,
   incomingOnly: boolean,
+  contractAddress?: string,
 ): Promise<Log[]> {
   // Indexed address topics are 32-byte left-padded; normalize first so casing
   // can't trip up providers that compare topics as raw strings.
@@ -237,6 +238,7 @@ async function getTransferLogs(
     [ERC20_TRANSFER_TOPIC, null, paddedAddress],
     fromBlock,
     toBlock,
+    contractAddress,
   )
 
   const outgoingLogs = incomingOnly
@@ -246,6 +248,7 @@ async function getTransferLogs(
         [ERC20_TRANSFER_TOPIC, paddedAddress],
         fromBlock,
         toBlock,
+        contractAddress,
       )
 
   logger.debug(
@@ -273,34 +276,6 @@ async function getTransferLogs(
     seenLogIds.add(logId)
     return true
   })
-}
-
-/**
- * Hashes of the transactions that moved one token into an account in a block
- * range, newest first, found with `Transfer` logs from the token's contract.
- */
-export async function getTokenTransferHashesViaLogs(
-  provider: SerialFallbackProvider,
-  { address }: AddressOnNetwork,
-  contractAddress: string,
-  fromBlock: number,
-  toBlock: number,
-): Promise<string[]> {
-  const logs = await getLogsWithAdaptiveRange(
-    provider,
-    [
-      ERC20_TRANSFER_TOPIC,
-      null,
-      utils.hexZeroPad(normalizeEVMAddress(address), 32),
-    ],
-    fromBlock,
-    toBlock,
-    contractAddress,
-  )
-
-  return [
-    ...new Set(logs.map(({ transactionHash }) => transactionHash)),
-  ].reverse()
 }
 
 /**
@@ -345,6 +320,7 @@ export async function getTokenTransferHashesViaLogs(
  * @param toBlock the inclusive block height to stop looking at.
  * @param incomingOnly if true, only transfers *to* the address are looked up,
  *        halving the number of requests.
+ * @param contractAddress if given, only this token's transfers are looked up.
  */
 export async function getAssetTransfersViaLogs(
   provider: SerialFallbackProvider,
@@ -352,6 +328,7 @@ export async function getAssetTransfersViaLogs(
   fromBlock: number,
   toBlock: number,
   incomingOnly = false,
+  contractAddress: string | undefined = undefined,
 ): Promise<ScannedTransfers> {
   const { network } = addressOnNetwork
   const logs = await getTransferLogs(
@@ -360,6 +337,7 @@ export async function getAssetTransfersViaLogs(
     fromBlock,
     toBlock,
     incomingOnly,
+    contractAddress,
   )
 
   const assetTransfers: AssetTransfer[] = []
