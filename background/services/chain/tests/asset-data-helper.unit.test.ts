@@ -238,4 +238,76 @@ describe("AssetDataHelper", () => {
       expect(logError.called).toBe(false)
     })
   })
+
+  describe("token transfer hashes", () => {
+    const token = "0x00000000000000000000000000000000000000aa"
+
+    it("asks an Alchemy-compatible endpoint for the token's transfers in across all history", async () => {
+      mockedBoarAssetTransfers.mockResolvedValue({
+        assetTransfers: [
+          { txHash: "0x1" },
+          { txHash: "0x1" },
+          { txHash: "0x2" },
+        ],
+        nftTransfers: [],
+      })
+      const helper = makeHelperWithProvider({ supportsAlchemyMethods: true })
+      const addressOnNetwork = createAddressOnNetwork()
+
+      await expect(
+        helper.getTokenTransferHashesViaAlchemy(addressOnNetwork, token),
+      ).resolves.toEqual(["0x1", "0x2"])
+      expect(mockedBoarAssetTransfers).toHaveBeenCalledWith(
+        expect.anything(),
+        addressOnNetwork,
+        "incoming",
+        0,
+        undefined,
+        "desc",
+        100,
+        [token],
+      )
+    })
+
+    it("has no Alchemy answer when the lookup fails or isn't supported", async () => {
+      sandbox.stub(logger, "warn")
+      mockedBoarAssetTransfers.mockRejectedValue(new Error("403"))
+
+      await expect(
+        makeHelperWithProvider({
+          supportsAlchemyMethods: true,
+        }).getTokenTransferHashesViaAlchemy(createAddressOnNetwork(), token),
+      ).resolves.toBeUndefined()
+      await expect(
+        makeHelperWithProvider({
+          supportsAlchemyMethods: false,
+        }).getTokenTransferHashesViaAlchemy(createAddressOnNetwork(), token),
+      ).resolves.toBeUndefined()
+    })
+
+    it("scans the token's logs in a block range, newest first", async () => {
+      mockedLogAssetTransfers.mockResolvedValue({
+        assetTransfers: [
+          { txHash: "0x1" },
+          { txHash: "0x2" },
+          { txHash: "0x2" },
+        ],
+        nftTransfers: [],
+      })
+      const helper = makeHelperWithProvider({ supportsAlchemyMethods: false })
+      const addressOnNetwork = createAddressOnNetwork()
+
+      await expect(
+        helper.getTokenTransferHashesInBlocks(addressOnNetwork, token, 10, 20),
+      ).resolves.toEqual(["0x2", "0x1"])
+      expect(mockedLogAssetTransfers).toHaveBeenCalledWith(
+        expect.anything(),
+        addressOnNetwork,
+        10,
+        20,
+        true,
+        token,
+      )
+    })
+  })
 })

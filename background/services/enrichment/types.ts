@@ -87,6 +87,11 @@ export type AssetTransfer = BaseTransactionAnnotation & {
    * contract just for this annotation, so its symbol is unvetted.
    */
   untrackedAsset?: boolean
+  /**
+   * The asset isn't on a token list or verified, so activity ignores the
+   * transfer. Only set on transfers from logs.
+   */
+  untrustedAsset?: boolean
   assetAmount: AnyAssetAmount & AssetDecimalAmount
   recipient: EnrichedAddressOnNetwork
   sender: EnrichedAddressOnNetwork

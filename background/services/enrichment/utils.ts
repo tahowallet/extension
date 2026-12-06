@@ -154,18 +154,31 @@ export function getSender(transaction: EnrichedEVMTransaction): {
   }
 }
 
+/**
+ * The tracked accounts a transaction is activity for: its sender and
+ * recipient, anyone its annotation names, and both sides of its token
+ * transfers other than untrusted ones.
+ */
 export function getRelevantTransactionAddresses(
   transaction: EnrichedEVMTransaction,
   trackedAccounts: AddressOnNetwork[],
 ): string[] {
-  const { address: recipientAddress } = getRecipient(transaction)
-  const { address: senderAddress } = getSender(transaction)
+  const parties = [
+    transaction.from,
+    transaction.to,
+    getSender(transaction).address,
+    getRecipient(transaction).address,
+    ...(transaction.annotation?.subannotations ?? []).flatMap(
+      (subannotation) =>
+        subannotation.type === "asset-transfer" && !subannotation.untrustedAsset
+          ? [subannotation.sender.address, subannotation.recipient.address]
+          : [],
+    ),
+  ]
 
   return trackedAccounts
-    .filter(
-      ({ address }) =>
-        sameEVMAddress(recipientAddress, address) ||
-        sameEVMAddress(senderAddress, address),
+    .filter(({ address }) =>
+      parties.some((party) => sameEVMAddress(party, address)),
     )
     .map(({ address }) => normalizeEVMAddress(address))
 }
@@ -188,6 +201,8 @@ export type AssetTransferForAddress = {
   }
   /** See `AssetTransfer.untrackedAsset`. */
   untrackedAsset?: boolean
+  /** See `AssetTransfer.untrustedAsset`. */
+  untrustedAsset?: boolean
 }
 
 /**
@@ -220,6 +235,7 @@ export function getAssetTransfersForAddress(
             }),
           },
           ...(subannotation.untrackedAsset && { untrackedAsset: true }),
+          ...(subannotation.untrustedAsset && { untrustedAsset: true }),
           assetSymbol: subannotation.assetAmount.asset.symbol,
           assetLogoUrl: subannotation.assetAmount.asset.metadata?.logoURL,
           localizedDecimalAmount:

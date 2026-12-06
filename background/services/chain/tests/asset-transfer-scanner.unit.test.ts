@@ -1,14 +1,17 @@
 import { afterEach, describe, expect, it } from "bun:test"
 import * as sinon from "sinon"
-import { ETHEREUM } from "../../../constants"
+import { ETH, ETHEREUM } from "../../../constants"
 import type { AssetTransfer } from "../../../assets"
 import type { ERC721Transfer } from "../../../nfts"
 import logger from "../../../lib/logger"
-import { createAddressOnNetwork } from "../../../tests/factories"
+import {
+  createAddressOnNetwork,
+  createSmartContractAsset,
+} from "../../../tests/factories"
 import AssetTransferScanner from "../asset-transfer-scanner"
 import { LogHistoryUnavailableError } from "../rpc/log-query-errors"
 import type AssetDataHelper from "../asset-data-helper"
-import type { ChainDatabase } from "../db"
+import type { ChainDatabase, TokenTransferBackfill } from "../db"
 
 // The block height the scanner is told the chain is at, with the skip
 // applied to derive the end of a recent lookup.
@@ -24,7 +27,13 @@ function harness({
   nftTransfers = [],
   savedHashes = [],
   refusedMethods = [],
+  alchemyTokenHashes,
+  logTokenHashes = [],
+  tokenBackfills = [],
 }: {
+  alchemyTokenHashes?: string[]
+  logTokenHashes?: string[]
+  tokenBackfills?: TokenTransferBackfill[]
   supportsAlchemy: boolean
   servableMethods?: string[]
   refusedMethods?: string[]
@@ -38,11 +47,16 @@ function harness({
     getOldestAccountAssetTransferLookup: sinon.stub().resolves(oldestLookup),
     recordAccountAssetTransferLookup: sinon.stub().resolves(),
     getAllSavedTransactionHashes: sinon.stub().resolves(savedHashes),
+    getTokenTransferBackfills: sinon.stub().resolves(tokenBackfills),
+    putTokenTransferBackfill: sinon.stub().resolves(),
+    deleteTokenTransferBackfill: sinon.stub().resolves(),
   }
   const assetData = {
     getAssetTransfers: sinon
       .stub()
       .resolves({ assetTransfers: transfers, nftTransfers }),
+    getTokenTransferHashesViaAlchemy: sinon.stub().resolves(alchemyTokenHashes),
+    getTokenTransferHashesInBlocks: sinon.stub().resolves(logTokenHashes),
   }
   const enqueued: [string, number][] = []
   const emitted: unknown[] = []
@@ -368,6 +382,8 @@ describe("AssetTransferScanner", () => {
   it("records and emits what it found, and queues lookups for new transactions", async () => {
     const transfers = Array.from({ length: 28 }, (_, index) => ({
       txHash: `0x${index}`,
+      from: "0x0000000000000000000000000000000000000001",
+      assetAmount: { asset: ETH, amount: 1n },
     }))
     const { scanner, db, emitted, enqueued } = harness({
       supportsAlchemy: true,
@@ -387,10 +403,124 @@ describe("AssetTransferScanner", () => {
     expect(emitted).toEqual([transfers])
     expect(enqueued).toHaveLength(27)
     expect(enqueued[0]).toEqual(["0x1", 0])
-    // The first 26 transfers, by position, are looked up first.
+    // The first 25 unsaved transfers, by position, are looked up first.
     expect(enqueued.find(([hash]) => hash === "0x25")).toEqual(["0x25", 0])
     expect(enqueued.find(([hash]) => hash === "0x26")).toEqual(["0x26", 1])
     expect(enqueued.at(-1)).toEqual(["0x27", 1])
+  })
+
+  describe("token transfers", () => {
+    const token = createSmartContractAsset({ symbol: "TKN" })
+    const stranger = "0x0000000000000000000000000000000000000001"
+
+    it("emits transfers in without queueing their transactions", async () => {
+      const account = createAddressOnNetwork({ network: ETHEREUM })
+      const { scanner, emitted, enqueued } = harness({
+        supportsAlchemy: true,
+        transfers: [
+          {
+            txHash: "0xin",
+            from: stranger,
+            assetAmount: { asset: token, amount: 1n },
+          },
+        ],
+      })
+
+      await scanner.scanBlocks(account, 10n, 20n)
+
+      expect(enqueued).toEqual([])
+      expect(emitted[0]).toHaveLength(1)
+    })
+
+    it("queues transfers the account sent", async () => {
+      const account = createAddressOnNetwork({ network: ETHEREUM })
+      const { scanner, enqueued } = harness({
+        supportsAlchemy: true,
+        transfers: [
+          {
+            txHash: "0xsent",
+            from: account.address,
+            assetAmount: { asset: token, amount: 1n },
+          },
+        ],
+      })
+
+      await scanner.scanBlocks(account, 10n, 20n)
+
+      expect(enqueued).toEqual([["0xsent", 0]])
+    })
+
+    it("backfills a token's transfers in via Alchemy across all history", async () => {
+      const account = createAddressOnNetwork({ network: ETHEREUM })
+      const { scanner, db, enqueued } = harness({
+        supportsAlchemy: true,
+        savedHashes: ["0xsaved"],
+        alchemyTokenHashes: ["0xnew", "0xsaved"],
+      })
+
+      await scanner.backfillTokenTransfers(account, token.contractAddress)
+
+      expect(enqueued).toEqual([["0xnew", 0]])
+      expect(db.putTokenTransferBackfill.called).toBe(false)
+    })
+
+    it("scans logs back to where the account's scan reached otherwise", async () => {
+      const account = createAddressOnNetwork({ network: ETHEREUM })
+      const { scanner, db, assetData, enqueued } = harness({
+        supportsAlchemy: false,
+        oldestLookup: BigInt(BLOCK_HEIGHT - 20_000),
+        logTokenHashes: ["0xold"],
+      })
+
+      await scanner.backfillTokenTransfers(account, token.contractAddress)
+
+      expect(
+        assetData.getTokenTransferHashesInBlocks.firstCall.args.slice(2),
+      ).toEqual([BLOCK_HEIGHT - 20_000, BLOCK_HEIGHT])
+      expect(enqueued).toEqual([["0xold", 0]])
+      // The whole range fit in one step, so the backfill is done.
+      expect(db.deleteTokenTransferBackfill.calledOnce).toBe(true)
+    })
+
+    it("leaves the backfill to the account's scan when it hasn't scanned yet", async () => {
+      const { scanner, db, assetData } = harness({ supportsAlchemy: false })
+
+      await scanner.backfillTokenTransfers(
+        createAddressOnNetwork({ network: ETHEREUM }),
+        token.contractAddress,
+      )
+
+      expect(assetData.getTokenTransferHashesInBlocks.called).toBe(false)
+      expect(db.putTokenTransferBackfill.called).toBe(false)
+    })
+
+    it("resumes a backfill a step at a time, and drops one for an untracked account", async () => {
+      const { scanner, db, assetData, accounts } = harness({
+        supportsAlchemy: false,
+        tokenBackfills: [],
+      })
+      const [account] = accounts
+      const backfill = {
+        address: account.address.toLowerCase(),
+        chainID: ETHEREUM.chainID,
+        contractAddress: token.contractAddress.toLowerCase(),
+        toBlock: 1_000_000,
+        untilBlock: 0,
+      }
+      const orphan = { ...backfill, address: stranger }
+      db.getTokenTransferBackfills.resolves([backfill, orphan])
+
+      await scanner.continueTokenTransferBackfills()
+
+      expect(
+        assetData.getTokenTransferHashesInBlocks.firstCall.args.slice(2),
+      ).toEqual([950_001, 1_000_000])
+      expect(db.putTokenTransferBackfill.firstCall.args[0]).toEqual({
+        ...backfill,
+        toBlock: 950_000,
+      })
+      expect(db.deleteTokenTransferBackfill.firstCall.args[0]).toEqual(orphan)
+    })
   })
 
   it("records only the blocks a lookup covered", async () => {

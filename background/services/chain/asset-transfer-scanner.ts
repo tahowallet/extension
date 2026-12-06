@@ -1,12 +1,13 @@
 import logger from "../../lib/logger"
 import { LogHistoryUnavailableError } from "./rpc/log-query-errors"
 import type { AddressOnNetwork } from "../../accounts"
-import type { AssetTransfer } from "../../assets"
+import { isSmartContractFungibleAsset, type AssetTransfer } from "../../assets"
+import { normalizeEVMAddress, sameEVMAddress } from "../../lib/utils"
 import type { EVMNetwork } from "../../networks"
 import type { ERC721Transfer } from "../../nfts"
 import type { HexString, UNIXTime } from "../../types"
 import type AssetDataHelper from "./asset-data-helper"
-import type { ChainDatabase } from "./db"
+import type { ChainDatabase, TokenTransferBackfill } from "./db"
 
 // The number of blocks to query at a time for historic asset transfers.
 // Unfortunately there's no "right" answer here that works well across different
@@ -41,6 +42,12 @@ const BLOCKS_TO_SKIP_FOR_TRANSACTION_HISTORY = 20
 // Transfers whose transactions are looked up first, per account. Accounts
 // keep the order they were added in.
 const TRANSACTIONS_WITH_PRIORITY_MAX_COUNT = 25
+
+/**
+ * Blocks per step of a token transfer backfill. One token's logs are sparse,
+ * so its steps can be wider than a full transfer scan's.
+ */
+const TOKEN_BACKFILL_BLOCKS_PER_STEP = 10 * BLOCKS_PER_TRANSFER_LOG_SCAN
 
 export type AssetTransferScannerDependencies = {
   db: ChainDatabase
@@ -316,19 +323,144 @@ export default class AssetTransferScanner {
       this.dependencies.emitNFTTransfers(addressNetwork, nftTransfers)
     }
 
-    const firstSeen = Date.now()
-    const savedTransactionHashes = new Set(
-      await db.getAllSavedTransactionHashes(),
+    // Listeners for the emitted transfers decide which incoming token
+    // transfers to look up.
+    await this.enqueueUnsaved(
+      addressNetwork,
+      assetTransfers
+        .filter(
+          ({ from, assetAmount: { asset } }) =>
+            sameEVMAddress(from, addressNetwork.address) ||
+            !isSmartContractFungibleAsset(asset),
+        )
+        .map(({ txHash }) => txHash),
     )
-    assetTransfers.forEach(({ txHash }, index) => {
-      if (!savedTransactionHashes.has(txHash)) {
+  }
+
+  /**
+   * Queues lookups for the transactions that sent a token to an account.
+   * With an Alchemy-compatible endpoint that's one request. Otherwise the
+   * token's logs are scanned back to where the account's own scan reached,
+   * one step per historic scan; see {@link continueTokenTransferBackfills}.
+   */
+  async backfillTokenTransfers(
+    addressNetwork: AddressOnNetwork,
+    contractAddress: HexString,
+  ): Promise<void> {
+    const { db, assetData, getBlockHeight } = this.dependencies
+    const hashes = await assetData.getTokenTransferHashesViaAlchemy(
+      addressNetwork,
+      contractAddress,
+    )
+    if (hashes !== undefined) {
+      await this.enqueueUnsaved(addressNetwork, hashes)
+      return
+    }
+
+    const oldest = await db.getOldestAccountAssetTransferLookup(addressNetwork)
+    // With no blocks scanned yet, the account's own scan will find them.
+    if (oldest === null) {
+      return
+    }
+    const backfill = {
+      address: normalizeEVMAddress(addressNetwork.address),
+      chainID: addressNetwork.network.chainID,
+      contractAddress: normalizeEVMAddress(contractAddress),
+      toBlock: await getBlockHeight(addressNetwork.network),
+      untilBlock: Number(oldest),
+    }
+    await db.putTokenTransferBackfill(backfill)
+    await this.continueTokenTransferBackfill(addressNetwork, backfill)
+  }
+
+  /**
+   * Takes the next step of each unfinished token transfer backfill. Failures
+   * are logged.
+   */
+  async continueTokenTransferBackfills(): Promise<void> {
+    const { db, accountsToTrack } = this.dependencies
+    const [backfills, accounts] = await Promise.all([
+      db.getTokenTransferBackfills(),
+      accountsToTrack({ activeAccountsOnly: false }),
+    ])
+    await Promise.allSettled(
+      backfills.map(async (backfill) => {
+        const addressNetwork = accounts.find(
+          ({ address, network }) =>
+            network.chainID === backfill.chainID &&
+            sameEVMAddress(address, backfill.address),
+        )
+        if (addressNetwork === undefined) {
+          await db.deleteTokenTransferBackfill(backfill)
+          return
+        }
+        await this.continueTokenTransferBackfill(addressNetwork, backfill)
+      }),
+    )
+  }
+
+  /**
+   * Scans the next {@link TOKEN_BACKFILL_BLOCKS_PER_STEP} blocks back for a
+   * token's transfers into an account, and records where it stopped.
+   */
+  private async continueTokenTransferBackfill(
+    addressNetwork: AddressOnNetwork,
+    backfill: TokenTransferBackfill,
+  ): Promise<void> {
+    if (!this.canScanNow(addressNetwork, "token transfer")) {
+      return
+    }
+
+    const { db, assetData } = this.dependencies
+    const fromBlock = Math.max(
+      backfill.untilBlock,
+      backfill.toBlock - TOKEN_BACKFILL_BLOCKS_PER_STEP + 1,
+    )
+    try {
+      const hashes = await assetData.getTokenTransferHashesInBlocks(
+        addressNetwork,
+        backfill.contractAddress,
+        fromBlock,
+        backfill.toBlock,
+      )
+      await this.enqueueUnsaved(addressNetwork, hashes)
+      if (fromBlock <= backfill.untilBlock) {
+        await db.deleteTokenTransferBackfill(backfill)
+      } else {
+        await db.putTokenTransferBackfill({
+          ...backfill,
+          toBlock: fromBlock - 1,
+        })
+      }
+    } catch (error) {
+      logger.warn(
+        `Couldn't scan for ${backfill.contractAddress} transfers into ${backfill.address} on chain ${backfill.chainID} between blocks ${fromBlock} and ${backfill.toBlock}.`,
+        error,
+      )
+    }
+  }
+
+  /**
+   * Queues lookups for the hashes that aren't saved yet. The first
+   * {@link TRANSACTIONS_WITH_PRIORITY_MAX_COUNT} go ahead of other lookups.
+   */
+  async enqueueUnsaved(
+    addressNetwork: AddressOnNetwork,
+    hashes: HexString[],
+  ): Promise<void> {
+    const saved = new Set(
+      await this.dependencies.db.getAllSavedTransactionHashes(),
+    )
+    const firstSeen = Date.now()
+    ;[...new Set(hashes)]
+      .filter((hash) => !saved.has(hash))
+      .forEach((hash, index) =>
         this.dependencies.enqueueTransactionLookup(
           addressNetwork.network,
-          txHash,
+          hash,
           firstSeen,
-          index <= TRANSACTIONS_WITH_PRIORITY_MAX_COUNT ? 0 : 1,
-        )
-      }
-    })
+          index < TRANSACTIONS_WITH_PRIORITY_MAX_COUNT ? 0 : 1,
+        ),
+      )
   }
 }

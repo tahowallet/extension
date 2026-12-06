@@ -3,6 +3,7 @@ import {
   convertToEth,
   isMaxUint256,
   normalizeEVMAddress,
+  sameEVMAddress,
   weiToGwei,
 } from "../../lib/utils"
 import { Transaction } from "../../services/chain/db"
@@ -44,6 +45,11 @@ export type Activity = {
   blockTimestamp?: number
   assetSymbol: string
   assetLogoUrl?: string
+  /**
+   * When the activity shows one of the account's token transfers, how many
+   * others the transaction has.
+   */
+  otherTransferCount?: number
 }
 
 export type ActivityDetail = {
@@ -166,8 +172,59 @@ const getFixedPointValue = (
   }
 }
 
+/**
+ * Shows a transaction the account didn't send or receive as one of the
+ * account's token transfers in it, preferring a transfer in.
+ */
+function asAccountTransfer(
+  activity: Activity,
+  transaction: EnrichedEVMTransaction,
+  account: HexString,
+): Activity {
+  const { annotation } = transaction
+  if (
+    sameEVMAddress(transaction.from, account) ||
+    sameEVMAddress(transaction.to, account) ||
+    activity.type === "asset-transfer"
+  ) {
+    return activity
+  }
+
+  const transfers = getAssetTransfersForAddress(
+    annotation?.subannotations,
+    account,
+  ).filter(({ untrustedAsset }) => untrustedAsset !== true)
+  const transfer =
+    transfers.find(({ direction }) => direction === "in") ?? transfers[0]
+  if (transfer === undefined) {
+    return activity
+  }
+
+  const self = { address: account }
+  const counterparty = {
+    address: transfer.counterparty.address,
+    name: transfer.counterparty.name,
+  }
+  return {
+    ...activity,
+    type: "asset-transfer",
+    value: transfer.localizedDecimalAmount,
+    fixedPointValue: transfer.fixedPointAmount,
+    assetSymbol: transfer.assetSymbol,
+    assetLogoUrl: transfer.assetLogoUrl,
+    sender: transfer.direction === "in" ? counterparty : self,
+    recipient: transfer.direction === "in" ? self : counterparty,
+    ...(transfers.length > 1 && { otherTransferCount: transfers.length - 1 }),
+  }
+}
+
+/**
+ * A transaction's activity. If `account` is only in the transaction's token
+ * transfers, the activity shows one of them.
+ */
 export const getActivity = (
   transaction: Transaction | EnrichedEVMTransaction,
+  account?: HexString,
 ): Activity => {
   const { to, from, blockHeight, nonce, hash, blockHash, asset } = transaction
 
@@ -198,6 +255,10 @@ export const getActivity = (
       assetSymbol: getAssetSymbol(transaction),
       recipient: getRecipient(transaction),
       sender: getSender(transaction),
+    }
+
+    if (account !== undefined) {
+      return asAccountTransfer(activity, transaction, account)
     }
   }
 
@@ -261,6 +322,10 @@ export function getActivityDetails(
 ): ActivityDetails {
   const { subannotations } = tx.annotation ?? {}
   const safeAddress = getExecutedSafeAddress(tx)
+  const trustedTransfersFor = (address: HexString) =>
+    getAssetTransfersForAddress(subannotations, address).filter(
+      ({ untrustedAsset }) => untrustedAsset !== true,
+    )
 
   return {
     rows: [
@@ -277,12 +342,12 @@ export function getActivityDetails(
     ],
     balanceChanges: {
       address: accountAddress,
-      transfers: getAssetTransfersForAddress(subannotations, accountAddress),
+      transfers: trustedTransfersFor(accountAddress),
     },
     ...(safeAddress !== undefined && {
       safeBalanceChanges: {
         address: safeAddress,
-        transfers: getAssetTransfersForAddress(subannotations, safeAddress),
+        transfers: trustedTransfersFor(safeAddress),
       },
     }),
   }

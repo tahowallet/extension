@@ -1,7 +1,18 @@
 import { ETHEREUM } from "../../../constants"
-import { createSmartContractAsset } from "../../../tests/factories"
-import { AssetTransfer, EnrichedAddressOnNetwork } from "../types"
-import { getAssetTransfersForAddress, getERC20LogsForAddresses } from "../utils"
+import {
+  createAnyEVMTransaction,
+  createSmartContractAsset,
+} from "../../../tests/factories"
+import {
+  AssetTransfer,
+  EnrichedAddressOnNetwork,
+  EnrichedEVMTransaction,
+} from "../types"
+import {
+  getAssetTransfersForAddress,
+  getERC20LogsForAddresses,
+  getRelevantTransactionAddresses,
+} from "../utils"
 
 const USER = "0x208e94d5661a73360d9387d3ca169e5c130090cd"
 const OTHER = "0x9eef87f4c08d8934cb2a3309df4dec5635338115"
@@ -114,5 +125,41 @@ describe("getERC20LogsForAddresses", () => {
 
   it("leaves out logs that involve none of the addresses", () => {
     expect(getERC20LogsForAddresses([log], [THIRD])).toEqual([])
+  })
+})
+
+describe("getRelevantTransactionAddresses", () => {
+  const accounts = [{ address: USER, network: ETHEREUM }]
+  const transaction = (
+    subannotations: AssetTransfer[],
+  ): EnrichedEVMTransaction => ({
+    ...createAnyEVMTransaction({ network: ETHEREUM, from: OTHER, to: THIRD }),
+    annotation: {
+      type: "contract-interaction",
+      timestamp: 0,
+      blockTimestamp: undefined,
+      contractInfo: enrichedAddress(THIRD),
+      subannotations,
+    },
+  })
+
+  it("includes accounts that only received a token in the transaction", () => {
+    expect(
+      getRelevantTransactionAddresses(
+        transaction([transfer(OTHER, USER, "USDC", "1")]),
+        accounts,
+      ),
+    ).toEqual([USER])
+  })
+
+  it("leaves out accounts that only received an untrusted token", () => {
+    expect(
+      getRelevantTransactionAddresses(
+        transaction([
+          { ...transfer(OTHER, USER, "SPAM", "1"), untrustedAsset: true },
+        ]),
+        accounts,
+      ),
+    ).toEqual([])
   })
 })

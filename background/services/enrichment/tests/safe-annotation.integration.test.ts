@@ -14,6 +14,7 @@ import resolveTransactionAnnotation, {
   annotationsFromLogs,
 } from "../transactions"
 import { encodeExecTransaction } from "../safe"
+import { ERC20_INTERFACE } from "../../../lib/erc20"
 
 const SAFE = "0x1111111111111111111111111111111111111111"
 const OWNER = "0x2222222222222222222222222222222222222222"
@@ -348,6 +349,60 @@ describe("Safe transaction enrichment", () => {
 
       expect(annotation.subannotations).toBeUndefined()
       expect(getTokenMetadata.called).toBe(false)
+    })
+  })
+
+  describe("resolveTransactionAnnotation for a token transfer call", () => {
+    const TOKEN = "0x6666666666666666666666666666666666666666"
+    const token = {
+      contractAddress: TOKEN,
+      homeNetwork: ETHEREUM,
+      symbol: "TKN",
+      name: "Token",
+      decimals: 18,
+    }
+    const transferCall = {
+      ...createAnyEVMTransaction({
+        network: ETHEREUM,
+        from: OWNER,
+        to: TOKEN,
+        input: ERC20_INTERFACE.encodeFunctionData("transfer", [
+          RECIPIENT,
+          10n ** 18n,
+        ]),
+      }),
+      gasUsed: 100_000n,
+      status: 1,
+      logs: [],
+    } as Parameters<typeof resolveTransactionAnnotation>[4]
+
+    const annotate = async (verified: boolean) => {
+      const services = await setUp()
+      sandbox
+        .stub(services.chainService, "providerForNetworkOrThrow")
+        .returns({ getCode: async () => "0x" } as never)
+      sandbox
+        .stub(services.chainService, "getBlockData")
+        .resolves(createAnyEVMBlock())
+      sandbox
+        .stub(services.indexingService, "getCachedAssets")
+        .returns([ETHEREUM.baseAsset, { ...token, metadata: { verified } }])
+      return resolveTransactionAnnotation(
+        services.chainService,
+        services.indexingService,
+        services.nameService,
+        ETHEREUM,
+        transferCall,
+        2,
+      )
+    }
+
+    it("annotates a trusted token's transfer as a transfer", async () => {
+      expect((await annotate(true)).type).toBe("asset-transfer")
+    })
+
+    it("leaves an untrusted token's transfer a contract interaction", async () => {
+      expect((await annotate(false)).type).toBe("contract-interaction")
     })
   })
 

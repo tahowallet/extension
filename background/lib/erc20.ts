@@ -9,8 +9,9 @@ import {
   TransactionDescription,
 } from "ethers/lib/utils"
 import { SmartContractAmount, SmartContractFungibleAsset } from "../assets"
-import { EVMLog, SmartContract } from "../networks"
+import { AnyEVMTransaction, EVMLog, SmartContract } from "../networks"
 import type { HexString } from "../types"
+import { normalizeEVMAddress } from "./utils"
 import type { AddressOnNetwork } from "../accounts"
 import {
   AggregateContractResponse,
@@ -57,6 +58,8 @@ export const ERC20_ABI = Object.values<Fragment>(ERC20_FUNCTIONS).concat(
 )
 
 export const ERC20_INTERFACE = new ethers.utils.Interface(ERC20_ABI)
+
+const TRANSFER_TOPIC = ERC20_INTERFACE.getEventTopic(ERC20_EVENTS.Transfer)
 
 export const ERC2612_FUNCTIONS = {
   permit: FunctionFragment.from(
@@ -165,7 +168,8 @@ export type ERC20TransferLog = {
 export function parseLogsForERC20Transfers(logs: EVMLog[]): ERC20TransferLog[] {
   return logs
     .map(({ contractAddress, data, topics }) => {
-      if (topics.length !== 3) {
+      // Decoding is slow, and would fail for other events anyway.
+      if (topics.length !== 3 || topics[0]?.toLowerCase() !== TRANSFER_TOPIC) {
         return undefined
       }
 
@@ -195,6 +199,54 @@ export function parseLogsForERC20Transfers(logs: EVMLog[]): ERC20TransferLog[] {
       }
     })
     .filter((info): info is ERC20TransferLog => typeof info !== "undefined")
+}
+
+/**
+ * Whether the address is the transaction's sender or recipient, or appears in
+ * any of its logs' topics. A cheap check to run before
+ * {@link transactionParticipants}, which decodes logs.
+ */
+export function mentionsAddress(
+  transaction: AnyEVMTransaction,
+  address: HexString,
+): boolean {
+  const hex = address.toLowerCase().slice(2)
+  const logs = "logs" in transaction ? (transaction.logs ?? []) : []
+  return (
+    transaction.from.toLowerCase().endsWith(hex) ||
+    (transaction.to?.toLowerCase().endsWith(hex) ?? false) ||
+    logs.some(({ topics }) =>
+      topics.some((topic) => topic.toLowerCase().endsWith(hex)),
+    )
+  )
+}
+
+/**
+ * A transaction's sender and recipient, plus both sides of each ERC-20
+ * transfer in its logs that `includeTransfer` accepts. Addresses are
+ * normalized.
+ */
+export function transactionParticipants(
+  transaction: AnyEVMTransaction,
+  includeTransfer: (transfer: ERC20TransferLog) => boolean,
+): Set<HexString> {
+  const logs = "logs" in transaction ? (transaction.logs ?? []) : []
+  return new Set(
+    [
+      transaction.from,
+      transaction.to,
+      ...parseLogsForERC20Transfers(logs)
+        .filter(includeTransfer)
+        .flatMap(({ senderAddress, recipientAddress }) => [
+          senderAddress,
+          recipientAddress,
+        ]),
+    ].flatMap((address) =>
+      address === undefined || address === null
+        ? []
+        : [normalizeEVMAddress(address)],
+    ),
+  )
 }
 
 export const getTokenBalances = async (
