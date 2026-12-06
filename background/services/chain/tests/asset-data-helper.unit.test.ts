@@ -10,7 +10,6 @@ const NO_TRANSFERS = { assetTransfers: [], nftTransfers: [] }
 
 const mockedBoarAssetTransfers = jest.fn()
 const mockedLogAssetTransfers = jest.fn()
-const mockedTokenTransferHashes = jest.fn()
 
 const makeHelperWithProvider = (provider: Partial<SerialFallbackProvider>) =>
   new AssetDataHelper(
@@ -18,7 +17,6 @@ const makeHelperWithProvider = (provider: Partial<SerialFallbackProvider>) =>
     {
       viaAlchemy: mockedBoarAssetTransfers,
       viaLogs: mockedLogAssetTransfers,
-      tokenViaLogs: mockedTokenTransferHashes,
     },
   )
 
@@ -30,8 +28,6 @@ describe("AssetDataHelper", () => {
     mockedBoarAssetTransfers.mockResolvedValue(NO_TRANSFERS)
     mockedLogAssetTransfers.mockReset()
     mockedLogAssetTransfers.mockResolvedValue(NO_TRANSFERS)
-    mockedTokenTransferHashes.mockReset()
-    mockedTokenTransferHashes.mockResolvedValue([])
   })
 
   afterEach(() => {
@@ -289,20 +285,28 @@ describe("AssetDataHelper", () => {
       ).resolves.toBeUndefined()
     })
 
-    it("searches the token's logs in a block range", async () => {
-      mockedTokenTransferHashes.mockResolvedValue(["0x3"])
+    it("scans the token's logs in a block range, newest first", async () => {
+      mockedLogAssetTransfers.mockResolvedValue({
+        assetTransfers: [
+          { txHash: "0x1" },
+          { txHash: "0x2" },
+          { txHash: "0x2" },
+        ],
+        nftTransfers: [],
+      })
       const helper = makeHelperWithProvider({ supportsAlchemyMethods: false })
       const addressOnNetwork = createAddressOnNetwork()
 
       await expect(
         helper.getTokenTransferHashesInBlocks(addressOnNetwork, token, 10, 20),
-      ).resolves.toEqual(["0x3"])
-      expect(mockedTokenTransferHashes).toHaveBeenCalledWith(
+      ).resolves.toEqual(["0x2", "0x1"])
+      expect(mockedLogAssetTransfers).toHaveBeenCalledWith(
         expect.anything(),
         addressOnNetwork,
-        token,
         10,
         20,
+        true,
+        token,
       )
     })
   })

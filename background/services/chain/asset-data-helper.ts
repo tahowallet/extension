@@ -15,10 +15,7 @@ import {
   getMetadata as getERC20Metadata,
   getTokenBalances,
 } from "../../lib/erc20"
-import {
-  getAssetTransfersViaLogs,
-  getTokenTransferHashesViaLogs,
-} from "../../lib/erc20-transfer-logs"
+import { getAssetTransfersViaLogs } from "../../lib/erc20-transfer-logs"
 import { BLOCKS_PER_TRANSFER_LOG_SCAN } from "./asset-transfer-scanner"
 import { FeatureFlags, isEnabled } from "../../features"
 import { DOGGO, FORK } from "../../constants"
@@ -34,13 +31,11 @@ interface ProviderManager {
 export type AssetTransferLookups = {
   viaAlchemy: typeof getBoarAssetTransfers
   viaLogs: typeof getAssetTransfersViaLogs
-  tokenViaLogs: typeof getTokenTransferHashesViaLogs
 }
 
 const defaultAssetTransferLookups: AssetTransferLookups = {
   viaAlchemy: getBoarAssetTransfers,
   viaLogs: getAssetTransfersViaLogs,
-  tokenViaLogs: getTokenTransferHashesViaLogs,
 }
 
 /**
@@ -335,12 +330,15 @@ export default class AssetDataHelper {
       return []
     }
 
-    return this.assetTransferLookups.tokenViaLogs(
+    const { assetTransfers } = await this.assetTransferLookups.viaLogs(
       provider,
       addressOnNetwork,
-      contractAddress,
       fromBlock,
       toBlock,
+      true,
+      contractAddress,
     )
+    // Logs come oldest first.
+    return [...new Set(assetTransfers.map(({ txHash }) => txHash))].reverse()
   }
 }
