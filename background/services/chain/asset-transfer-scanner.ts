@@ -1,17 +1,13 @@
 import logger from "../../lib/logger"
 import { LogHistoryUnavailableError } from "./rpc/log-query-errors"
 import type { AddressOnNetwork } from "../../accounts"
-import {
-  isSmartContractFungibleAsset,
-  type AssetTransfer,
-  type SmartContractFungibleAsset,
-} from "../../assets"
+import { isSmartContractFungibleAsset, type AssetTransfer } from "../../assets"
 import { normalizeEVMAddress, sameEVMAddress } from "../../lib/utils"
 import type { EVMNetwork } from "../../networks"
 import type { ERC721Transfer } from "../../nfts"
 import type { HexString, UNIXTime } from "../../types"
 import type AssetDataHelper from "./asset-data-helper"
-import type { ChainDatabase, TokenTransferSearch } from "./db"
+import type { ChainDatabase, TokenTransferBackfill } from "./db"
 
 // The number of blocks to query at a time for historic asset transfers.
 // Unfortunately there's no "right" answer here that works well across different
@@ -48,11 +44,10 @@ const BLOCKS_TO_SKIP_FOR_TRANSACTION_HISTORY = 20
 const TRANSACTIONS_WITH_PRIORITY_MAX_COUNT = 25
 
 /**
- * Blocks searched per step for a verified token's transfers. A search for one
- * token can take wider steps than a scan for every token, since its logs are
- * sparser.
+ * Blocks per step of a token transfer backfill. One token's logs are sparse,
+ * so its steps can be wider than a full transfer scan's.
  */
-const TOKEN_SEARCH_BLOCKS_PER_STEP = 10 * BLOCKS_PER_TRANSFER_LOG_SCAN
+const TOKEN_BACKFILL_BLOCKS_PER_STEP = 10 * BLOCKS_PER_TRANSFER_LOG_SCAN
 
 export type AssetTransferScannerDependencies = {
   db: ChainDatabase
@@ -74,11 +69,6 @@ export type AssetTransferScannerDependencies = {
     firstSeen: UNIXTime,
     priority: number,
   ) => void
-  /** Whether an asset is on a token list or verified by the user. */
-  trustsAsset: (
-    network: EVMNetwork,
-    asset: SmartContractFungibleAsset,
-  ) => boolean
   emitAssetTransfers: (
     addressNetwork: AddressOnNetwork,
     assetTransfers: AssetTransfer[],
@@ -333,48 +323,27 @@ export default class AssetTransferScanner {
       this.dependencies.emitNFTTransfers(addressNetwork, nftTransfers)
     }
 
-    const firstSeen = Date.now()
-    const savedTransactionHashes = new Set(
-      await db.getAllSavedTransactionHashes(),
-    )
-    assetTransfers.forEach(
-      ({ txHash, from, assetAmount: { asset } }, index) => {
-        if (savedTransactionHashes.has(txHash)) {
-          return
-        }
-
-        // Anyone can send any token to an account, so transfers in of
-        // untrusted assets are looked up only once the asset is verified;
-        // see scanTokenTransfersFor.
-        if (
-          !sameEVMAddress(from, addressNetwork.address) &&
-          isSmartContractFungibleAsset(asset) &&
-          !this.dependencies.trustsAsset(addressNetwork.network, asset)
-        ) {
-          return
-        }
-
-        this.dependencies.enqueueTransactionLookup(
-          addressNetwork.network,
-          txHash,
-          firstSeen,
-          index <= TRANSACTIONS_WITH_PRIORITY_MAX_COUNT ? 0 : 1,
+    // Listeners for the emitted transfers decide which incoming token
+    // transfers to look up.
+    await this.enqueueUnsaved(
+      addressNetwork,
+      assetTransfers
+        .filter(
+          ({ from, assetAmount: { asset } }) =>
+            sameEVMAddress(from, addressNetwork.address) ||
+            !isSmartContractFungibleAsset(asset),
         )
-      },
+        .map(({ txHash }) => txHash),
     )
   }
 
   /**
-   * Queues lookups for the transactions that moved a token into an account,
-   * for a token whose transfers in were skipped while it was untrusted.
-   *
-   * An Alchemy-compatible endpoint finds them across all of history at once.
-   * Otherwise they're searched for through the token's logs, back to where
-   * the account's own scan had reached, which is as far as that scan would
-   * have found them. That search continues on each historic scan; see
-   * {@link continueTokenTransferSearches}.
+   * Queues lookups for the transactions that sent a token to an account.
+   * With an Alchemy-compatible endpoint that's one request. Otherwise the
+   * token's logs are scanned back to where the account's own scan reached,
+   * one step per historic scan; see {@link continueTokenTransferBackfills}.
    */
-  async scanTokenTransfersFor(
+  async backfillTokenTransfers(
     addressNetwork: AddressOnNetwork,
     contractAddress: HexString,
   ): Promise<void> {
@@ -393,50 +362,50 @@ export default class AssetTransferScanner {
     if (oldest === null) {
       return
     }
-    const search = {
+    const backfill = {
       address: normalizeEVMAddress(addressNetwork.address),
       chainID: addressNetwork.network.chainID,
       contractAddress: normalizeEVMAddress(contractAddress),
       toBlock: await getBlockHeight(addressNetwork.network),
       untilBlock: Number(oldest),
     }
-    await db.putTokenTransferSearch(search)
-    await this.continueTokenTransferSearch(addressNetwork, search)
+    await db.putTokenTransferBackfill(backfill)
+    await this.continueTokenTransferBackfill(addressNetwork, backfill)
   }
 
   /**
-   * Takes the next step of every unfinished search for a verified token's
-   * transfers; failures are logged.
+   * Takes the next step of each unfinished token transfer backfill. Failures
+   * are logged.
    */
-  async continueTokenTransferSearches(): Promise<void> {
+  async continueTokenTransferBackfills(): Promise<void> {
     const { db, accountsToTrack } = this.dependencies
-    const [searches, accounts] = await Promise.all([
-      db.getTokenTransferSearches(),
+    const [backfills, accounts] = await Promise.all([
+      db.getTokenTransferBackfills(),
       accountsToTrack({ activeAccountsOnly: false }),
     ])
     await Promise.allSettled(
-      searches.map(async (search) => {
+      backfills.map(async (backfill) => {
         const addressNetwork = accounts.find(
           ({ address, network }) =>
-            network.chainID === search.chainID &&
-            sameEVMAddress(address, search.address),
+            network.chainID === backfill.chainID &&
+            sameEVMAddress(address, backfill.address),
         )
         if (addressNetwork === undefined) {
-          await db.deleteTokenTransferSearch(search)
+          await db.deleteTokenTransferBackfill(backfill)
           return
         }
-        await this.continueTokenTransferSearch(addressNetwork, search)
+        await this.continueTokenTransferBackfill(addressNetwork, backfill)
       }),
     )
   }
 
   /**
-   * Searches the next {@link TOKEN_SEARCH_BLOCKS_PER_STEP} blocks back for a
-   * token's transfers into an account, and records how far it got.
+   * Scans the next {@link TOKEN_BACKFILL_BLOCKS_PER_STEP} blocks back for a
+   * token's transfers into an account, and records where it stopped.
    */
-  private async continueTokenTransferSearch(
+  private async continueTokenTransferBackfill(
     addressNetwork: AddressOnNetwork,
-    search: TokenTransferSearch,
+    backfill: TokenTransferBackfill,
   ): Promise<void> {
     if (!this.canScanNow(addressNetwork, "token transfer")) {
       return
@@ -444,32 +413,38 @@ export default class AssetTransferScanner {
 
     const { db, assetData } = this.dependencies
     const fromBlock = Math.max(
-      search.untilBlock,
-      search.toBlock - TOKEN_SEARCH_BLOCKS_PER_STEP + 1,
+      backfill.untilBlock,
+      backfill.toBlock - TOKEN_BACKFILL_BLOCKS_PER_STEP + 1,
     )
     try {
       const hashes = await assetData.getTokenTransferHashesInBlocks(
         addressNetwork,
-        search.contractAddress,
+        backfill.contractAddress,
         fromBlock,
-        search.toBlock,
+        backfill.toBlock,
       )
       await this.enqueueUnsaved(addressNetwork, hashes)
-      if (fromBlock <= search.untilBlock) {
-        await db.deleteTokenTransferSearch(search)
+      if (fromBlock <= backfill.untilBlock) {
+        await db.deleteTokenTransferBackfill(backfill)
       } else {
-        await db.putTokenTransferSearch({ ...search, toBlock: fromBlock - 1 })
+        await db.putTokenTransferBackfill({
+          ...backfill,
+          toBlock: fromBlock - 1,
+        })
       }
     } catch (error) {
       logger.warn(
-        `Couldn't search for ${search.contractAddress} transfers into ${search.address} on chain ${search.chainID} between blocks ${fromBlock} and ${search.toBlock}.`,
+        `Couldn't scan for ${backfill.contractAddress} transfers into ${backfill.address} on chain ${backfill.chainID} between blocks ${fromBlock} and ${backfill.toBlock}.`,
         error,
       )
     }
   }
 
-  /** Queues lookups for those of `hashes` not saved yet. */
-  private async enqueueUnsaved(
+  /**
+   * Queues lookups for the hashes that aren't saved yet. The first
+   * {@link TRANSACTIONS_WITH_PRIORITY_MAX_COUNT} go ahead of other lookups.
+   */
+  async enqueueUnsaved(
     addressNetwork: AddressOnNetwork,
     hashes: HexString[],
   ): Promise<void> {
@@ -477,14 +452,14 @@ export default class AssetTransferScanner {
       await this.dependencies.db.getAllSavedTransactionHashes(),
     )
     const firstSeen = Date.now()
-    hashes
+    ;[...new Set(hashes)]
       .filter((hash) => !saved.has(hash))
-      .forEach((hash) =>
+      .forEach((hash, index) =>
         this.dependencies.enqueueTransactionLookup(
           addressNetwork.network,
           hash,
           firstSeen,
-          1,
+          index < TRANSACTIONS_WITH_PRIORITY_MAX_COUNT ? 0 : 1,
         ),
       )
   }

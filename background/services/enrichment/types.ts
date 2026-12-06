@@ -88,8 +88,8 @@ export type AssetTransfer = BaseTransactionAnnotation & {
    */
   untrackedAsset?: boolean
   /**
-   * The asset is neither baseline trusted nor verified, so the transfer is
-   * kept out of activity.
+   * The asset isn't on a token list or verified, so activity ignores the
+   * transfer. Only set on transfers from logs.
    */
   untrustedAsset?: boolean
   assetAmount: AnyAssetAmount & AssetDecimalAmount

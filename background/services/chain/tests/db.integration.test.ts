@@ -428,16 +428,19 @@ describe("Chain Database", () => {
     })
 
     it("keeps one search per account and token, and drops a hidden token's", async () => {
-      await db.putTokenTransferSearch(search("0xa", "0xt"))
-      await db.putTokenTransferSearch({ ...search("0xa", "0xt"), toBlock: 50 })
-      await db.putTokenTransferSearch(search("0xb", "0xt"))
-      await db.putTokenTransferSearch(search("0xa", "0xu"))
+      await db.putTokenTransferBackfill(search("0xa", "0xt"))
+      await db.putTokenTransferBackfill({
+        ...search("0xa", "0xt"),
+        toBlock: 50,
+      })
+      await db.putTokenTransferBackfill(search("0xb", "0xt"))
+      await db.putTokenTransferBackfill(search("0xa", "0xu"))
 
-      expect(await db.getTokenTransferSearches()).toHaveLength(3)
+      expect(await db.getTokenTransferBackfills()).toHaveLength(3)
 
-      await db.deleteTokenTransferSearchesFor("1", "0xt")
+      await db.deleteTokenTransferBackfillsFor("1", "0xt")
 
-      expect(await db.getTokenTransferSearches()).toEqual([
+      expect(await db.getTokenTransferBackfills()).toEqual([
         search("0xa", "0xu"),
       ])
     })

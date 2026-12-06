@@ -46,8 +46,8 @@ export type Activity = {
   assetSymbol: string
   assetLogoUrl?: string
   /**
-   * How many more of the account's transfers the transaction made, beyond
-   * the one shown, when it appears only through its token transfers.
+   * When the activity shows one of the account's token transfers, how many
+   * others the transaction has.
    */
   otherTransferCount?: number
 }
@@ -173,10 +173,10 @@ const getFixedPointValue = (
 }
 
 /**
- * Shows a transaction an account neither sent nor received, which it appears
- * in only through a token transfer, as that transfer.
+ * Shows a transaction the account didn't send or receive as one of the
+ * account's token transfers in it, preferring a transfer in.
  */
-function asTransferFor(
+function asAccountTransfer(
   activity: Activity,
   transaction: EnrichedEVMTransaction,
   account: HexString,
@@ -219,30 +219,13 @@ function asTransferFor(
 }
 
 /**
- * Returns a transaction's activity. With `account`, a transaction the
- * account appears in only through a token transfer shows as that transfer.
+ * A transaction's activity. If `account` is only in the transaction's token
+ * transfers, the activity shows one of them.
  */
 export const getActivity = (
   transaction: Transaction | EnrichedEVMTransaction,
   account?: HexString,
 ): Activity => {
-  // An untrusted token's transfer shows as the bare transaction.
-  if (
-    isEnrichedTransaction(transaction) &&
-    transaction.annotation?.type === "asset-transfer" &&
-    transaction.annotation.untrustedAsset
-  ) {
-    const { annotation, ...bare } = transaction
-    const activity: Activity = {
-      ...getActivity(bare as unknown as Transaction),
-      type: "contract-interaction",
-      blockTimestamp: annotation.blockTimestamp,
-    }
-    return account === undefined
-      ? activity
-      : asTransferFor(activity, transaction, account)
-  }
-
   const { to, from, blockHeight, nonce, hash, blockHash, asset } = transaction
 
   let activity: Activity = {
@@ -275,7 +258,7 @@ export const getActivity = (
     }
 
     if (account !== undefined) {
-      return asTransferFor(activity, transaction, account)
+      return asAccountTransfer(activity, transaction, account)
     }
   }
 

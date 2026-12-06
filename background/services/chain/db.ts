@@ -40,18 +40,18 @@ export type Transaction = AnyEVMTransaction & {
 }
 
 /**
- * How far back a verified token's transfers into an account are still to be
- * searched for, on a network where transfers are found through logs.
+ * How far a backfill of one token's transfers into an account has gotten, on
+ * a network without Alchemy-compatible transfer lookups.
  */
-export type TokenTransferSearch = {
+export type TokenTransferBackfill = {
   /** Normalized. */
   address: HexString
   chainID: string
   /** Normalized. */
   contractAddress: HexString
-  /** The newest block not searched yet. */
+  /** The newest block not scanned yet. */
   toBlock: number
-  /** Where the account's own transfer scan had reached; the search stops there. */
+  /** Where the account's own transfer scan had reached; the backfill stops there. */
   untilBlock: number
 }
 
@@ -223,8 +223,8 @@ export class ChainDatabase extends Dexie {
 
   private nftLogScanCursors!: Dexie.Table<NFTLogScanCursor, string>
 
-  private tokenTransferSearches!: Dexie.Table<
-    TokenTransferSearch,
+  private tokenTransferBackfills!: Dexie.Table<
+    TokenTransferBackfill,
     [HexString, string, HexString]
   >
 
@@ -412,7 +412,7 @@ export class ChainDatabase extends Dexie {
     })
 
     this.version(16).stores({
-      tokenTransferSearches: "&[address+chainID+contractAddress]",
+      tokenTransferBackfills: "&[address+chainID+contractAddress]",
     })
   }
 
@@ -1159,32 +1159,38 @@ export class ChainDatabase extends Dexie {
     await this.nftLogScanCursors.bulkPut(cursors)
   }
 
-  async getTokenTransferSearches(): Promise<TokenTransferSearch[]> {
-    return this.tokenTransferSearches.toArray()
+  async getTokenTransferBackfills(): Promise<TokenTransferBackfill[]> {
+    return this.tokenTransferBackfills.toArray()
   }
 
-  async putTokenTransferSearch(search: TokenTransferSearch): Promise<void> {
-    await this.tokenTransferSearches.put(search)
+  async putTokenTransferBackfill(
+    backfill: TokenTransferBackfill,
+  ): Promise<void> {
+    await this.tokenTransferBackfills.put(backfill)
   }
 
-  async deleteTokenTransferSearch({
+  async deleteTokenTransferBackfill({
     address,
     chainID,
     contractAddress,
-  }: TokenTransferSearch): Promise<void> {
-    await this.tokenTransferSearches.delete([address, chainID, contractAddress])
+  }: TokenTransferBackfill): Promise<void> {
+    await this.tokenTransferBackfills.delete([
+      address,
+      chainID,
+      contractAddress,
+    ])
   }
 
-  /** Stops every account's search for a token's transfers. */
-  async deleteTokenTransferSearchesFor(
+  /** Stops every account's backfill of a token's transfers. */
+  async deleteTokenTransferBackfillsFor(
     chainID: string,
     contractAddress: HexString,
   ): Promise<void> {
-    await this.tokenTransferSearches
+    await this.tokenTransferBackfills
       .filter(
-        (search) =>
-          search.chainID === chainID &&
-          search.contractAddress === contractAddress,
+        (backfill) =>
+          backfill.chainID === chainID &&
+          backfill.contractAddress === contractAddress,
       )
       .delete()
   }

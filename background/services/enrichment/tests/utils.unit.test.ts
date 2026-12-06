@@ -1,6 +1,4 @@
-import { utils } from "ethers"
 import { ETHEREUM } from "../../../constants"
-import { ERC20_TRANSFER_TOPIC } from "../../../lib/erc20-transfer-logs"
 import {
   createAnyEVMTransaction,
   createSmartContractAsset,
@@ -132,45 +130,36 @@ describe("getERC20LogsForAddresses", () => {
 
 describe("getRelevantTransactionAddresses", () => {
   const accounts = [{ address: USER, network: ETHEREUM }]
-  const transaction = {
+  const transaction = (
+    subannotations: AssetTransfer[],
+  ): EnrichedEVMTransaction => ({
     ...createAnyEVMTransaction({ network: ETHEREUM, from: OTHER, to: THIRD }),
-    logs: [
-      {
-        contractAddress: THIRD,
-        data: utils.hexZeroPad("0x07", 32),
-        topics: [
-          ERC20_TRANSFER_TOPIC,
-          utils.hexZeroPad(OTHER, 32),
-          utils.hexZeroPad(USER, 32),
-        ],
-      },
-    ],
-  } as EnrichedEVMTransaction
+    annotation: {
+      type: "contract-interaction",
+      timestamp: 0,
+      blockTimestamp: undefined,
+      contractInfo: enrichedAddress(THIRD),
+      subannotations,
+    },
+  })
 
-  it("includes accounts that only received a trusted token in the transaction", () => {
+  it("includes accounts that only received a token in the transaction", () => {
     expect(
-      getRelevantTransactionAddresses(transaction, accounts, () => true),
+      getRelevantTransactionAddresses(
+        transaction([transfer(OTHER, USER, "USDC", "1")]),
+        accounts,
+      ),
     ).toEqual([USER])
   })
 
   it("leaves out accounts that only received an untrusted token", () => {
     expect(
-      getRelevantTransactionAddresses(transaction, accounts, () => false),
-    ).toEqual([])
-  })
-
-  it("leaves out the recipient of an untrusted token's transfer call", () => {
-    const transferCall = {
-      ...transaction,
-      logs: [],
-      annotation: {
-        ...transfer(OTHER, USER, "SPAM", "1"),
-        untrustedAsset: true,
-      },
-    } as EnrichedEVMTransaction
-
-    expect(
-      getRelevantTransactionAddresses(transferCall, accounts, () => true),
+      getRelevantTransactionAddresses(
+        transaction([
+          { ...transfer(OTHER, USER, "SPAM", "1"), untrustedAsset: true },
+        ]),
+        accounts,
+      ),
     ).toEqual([])
   })
 })

@@ -91,7 +91,6 @@ export default class EnrichmentService extends BaseService<Events> {
         forAccounts: getRelevantTransactionAddresses(
           enrichedTransaction,
           accounts,
-          this.chainService.trustsToken(transaction.network),
         ),
       })
     })

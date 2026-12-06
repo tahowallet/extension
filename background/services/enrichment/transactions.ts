@@ -495,8 +495,11 @@ export default async function resolveTransactionAnnotation(
       const transactionLogoURL = matchingFungibleAsset?.metadata?.logoURL
 
       // TODO handle the case where we don't have asset metadata already
+      // Anyone can deploy a token, so an untrusted token's transfer call is
+      // left as a contract interaction. Its logs still show the transfer.
       if (
         matchingFungibleAsset &&
+        isTrustedAsset(matchingFungibleAsset) &&
         erc20Tx &&
         (erc20Tx.name === "transfer" || erc20Tx.name === "transferFrom")
       ) {
@@ -516,9 +519,6 @@ export default async function resolveTransactionAnnotation(
           ...txAnnotation,
           type: "asset-transfer",
           transactionLogoURL,
-          ...(!isTrustedAsset(matchingFungibleAsset) && {
-            untrustedAsset: true,
-          }),
           sender,
           recipient,
           assetAmount: enrichAssetAmountWithDecimalValues(

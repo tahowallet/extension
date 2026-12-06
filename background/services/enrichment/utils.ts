@@ -9,11 +9,7 @@ import { SmartContractFungibleAsset } from "../../assets"
 import NameService from "../name"
 import type { EIP712TypedData, HexString } from "../../types"
 import { EIP2612TypedData } from "../../utils/signing"
-import {
-  ERC20TransferLog,
-  TokenTrustCheck,
-  transactionParticipants,
-} from "../../lib/erc20"
+import { ERC20TransferLog } from "../../lib/erc20"
 import { normalizeEVMAddress, sameEVMAddress } from "../../lib/utils"
 import type { AddressOnNetwork } from "../../accounts"
 import type { NameResolverSystem } from "../name"
@@ -159,32 +155,30 @@ export function getSender(transaction: EnrichedEVMTransaction): {
 }
 
 /**
- * The tracked accounts a transaction is activity for. A transfer of an
- * untrusted token makes no one but the transaction's own sender and recipient
- * relevant.
+ * The tracked accounts a transaction is activity for: its sender and
+ * recipient, anyone its annotation names, and both sides of its token
+ * transfers other than untrusted ones.
  */
 export function getRelevantTransactionAddresses(
   transaction: EnrichedEVMTransaction,
   trackedAccounts: AddressOnNetwork[],
-  trustsToken: TokenTrustCheck,
 ): string[] {
-  const untrusted =
-    transaction.annotation?.type === "asset-transfer" &&
-    transaction.annotation.untrustedAsset === true
-  const { address: recipientAddress } = untrusted
-    ? { address: transaction.to }
-    : getRecipient(transaction)
-  const { address: senderAddress } = untrusted
-    ? { address: transaction.from }
-    : getSender(transaction)
-  const participants = transactionParticipants(transaction, trustsToken)
+  const parties = [
+    transaction.from,
+    transaction.to,
+    getSender(transaction).address,
+    getRecipient(transaction).address,
+    ...(transaction.annotation?.subannotations ?? []).flatMap(
+      (subannotation) =>
+        subannotation.type === "asset-transfer" && !subannotation.untrustedAsset
+          ? [subannotation.sender.address, subannotation.recipient.address]
+          : [],
+    ),
+  ]
 
   return trackedAccounts
-    .filter(
-      ({ address }) =>
-        sameEVMAddress(recipientAddress, address) ||
-        sameEVMAddress(senderAddress, address) ||
-        participants.has(normalizeEVMAddress(address)),
+    .filter(({ address }) =>
+      parties.some((party) => sameEVMAddress(party, address)),
     )
     .map(({ address }) => normalizeEVMAddress(address))
 }

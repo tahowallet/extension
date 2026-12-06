@@ -186,17 +186,6 @@ describe("getActivity", () => {
     expect(activity.otherTransferCount).toBeUndefined()
   })
 
-  it("shows an untrusted token's transfer call as the bare transaction", () => {
-    const activity = getActivity(
-      { ...transaction("0xa9059cbb"), annotation: untrusted },
-      EXECUTOR,
-    )
-
-    expect(activity.type).toEqual("contract-interaction")
-    expect(activity.assetSymbol).toEqual(ETHEREUM.baseAsset.symbol)
-    expect(activity.recipient.address).toEqual(SAFE)
-  })
-
   it("leaves untrusted tokens out of an activity's balance changes", () => {
     const tx = transaction(execTransaction)
     const { balanceChanges } = getActivityDetails(
