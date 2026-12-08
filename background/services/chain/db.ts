@@ -5,7 +5,7 @@ import Dexie, {
   Transaction as DexieTransaction,
 } from "dexie"
 
-import type { UNIXTime } from "../../types"
+import type { HexString, UNIXTime } from "../../types"
 import type { AccountBalance, AddressOnNetwork } from "../../accounts"
 import {
   AnyEVMBlock,
@@ -37,6 +37,22 @@ export type Transaction = AnyEVMTransaction & {
   firstSeen: UNIXTime
   /** When lookups started finding nothing, while they still do. */
   missingSince?: UNIXTime
+}
+
+/**
+ * How far a backfill of one token's transfers into an account has gotten, on
+ * a network without Alchemy-compatible transfer lookups.
+ */
+export type TokenTransferBackfill = {
+  /** Normalized. */
+  address: HexString
+  chainID: string
+  /** Normalized. */
+  contractAddress: HexString
+  /** The newest block not scanned yet. */
+  toBlock: number
+  /** Where the account's own transfer scan had reached; the backfill stops there. */
+  untilBlock: number
 }
 
 type AccountAssetTransferLookup = {
@@ -206,6 +222,11 @@ export class ChainDatabase extends Dexie {
   private customRpcConfig!: Dexie.Table<RpcConfig, string>
 
   private nftLogScanCursors!: Dexie.Table<NFTLogScanCursor, string>
+
+  private tokenTransferBackfills!: Dexie.Table<
+    TokenTransferBackfill,
+    [HexString, string, HexString]
+  >
 
   constructor(options?: DexieOptions) {
     super("tally/chain", options)
@@ -388,6 +409,10 @@ export class ChainDatabase extends Dexie {
 
     this.version(15).stores({
       nftLogScanCursors: "&id",
+    })
+
+    this.version(16).stores({
+      tokenTransferBackfills: "&[address+chainID+contractAddress]",
     })
   }
 
@@ -1132,6 +1157,42 @@ export class ChainDatabase extends Dexie {
 
   async putNFTLogScanCursors(cursors: NFTLogScanCursor[]): Promise<void> {
     await this.nftLogScanCursors.bulkPut(cursors)
+  }
+
+  async getTokenTransferBackfills(): Promise<TokenTransferBackfill[]> {
+    return this.tokenTransferBackfills.toArray()
+  }
+
+  async putTokenTransferBackfill(
+    backfill: TokenTransferBackfill,
+  ): Promise<void> {
+    await this.tokenTransferBackfills.put(backfill)
+  }
+
+  async deleteTokenTransferBackfill({
+    address,
+    chainID,
+    contractAddress,
+  }: TokenTransferBackfill): Promise<void> {
+    await this.tokenTransferBackfills.delete([
+      address,
+      chainID,
+      contractAddress,
+    ])
+  }
+
+  /** Stops every account's backfill of a token's transfers. */
+  async deleteTokenTransferBackfillsFor(
+    chainID: string,
+    contractAddress: HexString,
+  ): Promise<void> {
+    await this.tokenTransferBackfills
+      .filter(
+        (backfill) =>
+          backfill.chainID === chainID &&
+          backfill.contractAddress === contractAddress,
+      )
+      .delete()
   }
 
   async addBlock(block: AnyEVMBlock): Promise<void> {

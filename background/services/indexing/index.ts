@@ -1,6 +1,8 @@
 import logger from "../../lib/logger"
 import type { HexString } from "../../types"
-import { EVMNetwork, sameNetwork } from "../../networks"
+import { AnyEVMTransaction, EVMNetwork, sameNetwork } from "../../networks"
+import { transactionParticipants } from "../../lib/erc20"
+import type { Transaction } from "../chain/db"
 import type { AccountBalance, AddressOnNetwork } from "../../accounts"
 import {
   AnyAsset,
@@ -103,6 +105,19 @@ interface Events extends ServiceLifecycleEvents {
   }
   refreshAsset: SmartContractFungibleAsset
   removeAssetData: SmartContractFungibleAsset
+  /**
+   * Saved transactions to show as activity at startup, each with the
+   * normalized addresses it's activity for.
+   */
+  initializeActivities: {
+    transactions: { transaction: Transaction; forAccounts: string[] }[]
+    accounts: AddressOnNetwork[]
+  }
+  /** A newly tracked account's saved transactions that are its activity. */
+  initializeActivitiesForAccount: {
+    transactions: Transaction[]
+    account: AddressOnNetwork
+  }
 }
 
 function allowVerifyAssetByManualImport(
@@ -161,6 +176,12 @@ export default class IndexingService extends BaseService<Events> {
       Object.keys(NETWORK_BY_CHAIN_ID).map((network) => [network, []]),
     )
 
+  /** Each network's cached tokens, by lowercased contract address. */
+  private cachedTokensByAddress: Record<
+    EVMNetwork["chainID"],
+    Map<string, SmartContractFungibleAsset>
+  > = {}
+
   /**
    * Create a new IndexingService. The service isn't initialized until
    * startService() is called and resolved.
@@ -217,6 +238,35 @@ export default class IndexingService extends BaseService<Events> {
         handler: () => this.scheduleUpdateAssetsPrices(),
       },
     })
+
+    // The chain service emits saved transactions while it starts, which can
+    // be before this service starts.
+    this.chainService.emitter.on(
+      "initializeActivities",
+      async ({ transactions, accounts }) => {
+        await this.assetsReady()
+        this.emitter.emit("initializeActivities", {
+          accounts,
+          transactions: transactions.map((transaction) => ({
+            transaction,
+            forAccounts: [...this.trustedTransactionParticipants(transaction)],
+          })),
+        })
+      },
+    )
+    this.chainService.emitter.on(
+      "initializeActivitiesForAccount",
+      async ({ transactions, account }) => {
+        await this.assetsReady()
+        const address = normalizeEVMAddress(account.address)
+        this.emitter.emit("initializeActivitiesForAccount", {
+          account,
+          transactions: transactions.filter((transaction) =>
+            this.trustedTransactionParticipants(transaction).has(address),
+          ),
+        })
+      },
+    )
   }
 
   override async internalStartService(): Promise<void> {
@@ -369,12 +419,27 @@ export default class IndexingService extends BaseService<Events> {
       await this.preferenceService.getTokenListPreferences()
     const tokenLists = await this.db.getLatestTokenLists(tokenListPrefs.urls)
 
-    this.cachedAssets[network.chainID] = mergeAssets<FungibleAsset>(
+    const assets = mergeAssets<FungibleAsset>(
       [network.baseAsset],
       trackedAssets,
       customAssets,
       networkAssetsFromLists(network, tokenLists),
     )
+    const tokensByAddress = new Map<string, SmartContractFungibleAsset>()
+    assets.forEach((asset) => {
+      if (
+        isSmartContractFungibleAsset(asset) &&
+        sameNetwork(asset.homeNetwork, network)
+      ) {
+        const key = asset.contractAddress.toLowerCase()
+        // The first match wins, as a search of the cached assets would find.
+        if (!tokensByAddress.has(key)) {
+          tokensByAddress.set(key, asset)
+        }
+      }
+    })
+    this.cachedAssets[network.chainID] = assets
+    this.cachedTokensByAddress[network.chainID] = tokensByAddress
   }
 
   /**
@@ -388,16 +453,46 @@ export default class IndexingService extends BaseService<Events> {
     network: EVMNetwork,
     contractAddress: HexString,
   ): SmartContractFungibleAsset | undefined {
-    const knownAssets = this.getCachedAssets(network)
-
-    const searchResult = knownAssets.find(
-      (asset): asset is SmartContractFungibleAsset =>
-        isSmartContractFungibleAsset(asset) &&
-        sameNetwork(asset.homeNetwork, network) &&
-        sameEVMAddress(asset.contractAddress, contractAddress),
+    return this.cachedTokensByAddress[network.chainID]?.get(
+      contractAddress.toLowerCase(),
     )
+  }
 
-    return searchResult
+  /**
+   * Whether an asset is on a token list or verified by the user, going by
+   * what the wallet knows about it.
+   */
+  trustsAsset(network: EVMNetwork, asset: SmartContractFungibleAsset): boolean {
+    return isTrustedAsset(
+      this.getKnownSmartContractAsset(network, asset.contractAddress) ?? asset,
+    )
+  }
+
+  /** Resolves once token lists are loaded and assets are cached. */
+  assetsReady(): Promise<void> {
+    return this.#assetsReady.promise
+  }
+
+  /**
+   * Whether the token at the address is one the wallet knows and trusts.
+   * Before {@link assetsReady}, a trusted token can look untrusted.
+   */
+  trustsToken(network: EVMNetwork, contractAddress: HexString): boolean {
+    const known = this.getKnownSmartContractAsset(network, contractAddress)
+    return known !== undefined && isTrustedAsset(known)
+  }
+
+  /**
+   * A transaction's sender and recipient, plus both sides of its trusted
+   * tokens' transfers. Anyone can deploy a token that logs transfers to or
+   * from any address, so other tokens' transfers are ignored.
+   */
+  private trustedTransactionParticipants(
+    transaction: AnyEVMTransaction,
+  ): Set<HexString> {
+    return transactionParticipants(transaction, ({ contractAddress }) =>
+      this.trustsToken(transaction.network, contractAddress),
+    )
   }
 
   /* *****************
@@ -535,6 +630,22 @@ export default class IndexingService extends BaseService<Events> {
             )
           }
         })
+
+        // The chain service already looks up what the account sent. Anyone
+        // can send any token, so incoming transfers are looked up only for
+        // trusted tokens, and for others once they're verified.
+        await this.assetsReady()
+        await this.chainService.enqueueTransactionLookups(
+          addressNetwork,
+          assetTransfers
+            .filter(
+              ({ from, assetAmount: { asset } }) =>
+                isSmartContractFungibleAsset(asset) &&
+                !sameEVMAddress(from, addressNetwork.address) &&
+                this.trustsToken(addressNetwork.network, asset.contractAddress),
+            )
+            .map(({ txHash }) => txHash),
+        )
       },
     )
 
@@ -1240,12 +1351,16 @@ export default class IndexingService extends BaseService<Events> {
      * need to check. If it fails, we check balances for the assets below
      * through multicall.
      */
+    // Untrusted assets are only checked in full scans, the hourly pace
+    // inactive accounts get, since anyone can send them to an account.
     const assetsToCheck = fullScan
       ? // This doesn't pass assetsToTrack stored in the db as
         // it assumes they've already been cached
         this.getCachedAssets(network).filter(isSmartContractFungibleAsset)
-      : (await this.db.getAssetsToTrack()).filter((asset) =>
-          sameNetwork(asset.homeNetwork, network),
+      : (await this.db.getAssetsToTrack()).filter(
+          (asset) =>
+            sameNetwork(asset.homeNetwork, network) &&
+            this.trustsAsset(network, asset),
         )
 
     const loadTokenBalances = this.retrieveTokenBalances(

@@ -739,11 +739,11 @@ export default class ReduxService extends BaseService<never> {
   async connectChainService(): Promise<void> {
     // Initialize activities for all accounts once on and then
     // initialize for each account when it is needed
-    this.chainService.emitter.on("initializeActivities", async (payload) => {
+    this.indexingService.emitter.on("initializeActivities", async (payload) => {
       this.store.dispatch(initializeActivities(payload))
       await this.enrichActivitiesForSelectedAccount()
 
-      this.chainService.emitter.on(
+      this.indexingService.emitter.on(
         "initializeActivitiesForAccount",
         async (payloadForAccount) => {
           this.store.dispatch(initializeActivitiesForAccount(payloadForAccount))
@@ -1979,10 +1979,15 @@ export default class ReduxService extends BaseService<never> {
     metadata: AnyAssetMetadata,
   ): Promise<void> {
     await this.indexingService.updateAssetMetadata(asset, metadata)
+    if (metadata.verified === true) {
+      // Logs its own failures.
+      void this.chainService.backfillTokenTransfers(asset)
+    }
   }
 
   async hideAsset(asset: SmartContractFungibleAsset): Promise<void> {
     await this.indexingService.hideAsset(asset)
+    await this.chainService.stopTokenTransferBackfills(asset)
   }
 
   getAddNetworkRequestDetails(requestId: string): AddChainRequestData {
@@ -2170,7 +2175,12 @@ export default class ReduxService extends BaseService<never> {
   }
 
   async importCustomToken(asset: SmartContractFungibleAsset): Promise<boolean> {
-    return this.indexingService.importCustomToken(asset)
+    const imported = await this.indexingService.importCustomToken(asset)
+    if (imported) {
+      // Logs its own failures.
+      void this.chainService.backfillTokenTransfers(asset)
+    }
+    return imported
   }
 
   async connectPort(port: Runtime.Port) {

@@ -4,11 +4,7 @@
 
 import { createSlice } from "@reduxjs/toolkit"
 import type { AddressOnNetwork } from "../accounts"
-import {
-  normalizeAddressOnNetwork,
-  normalizeEVMAddress,
-  sameEVMAddress,
-} from "../lib/utils"
+import { normalizeAddressOnNetwork, normalizeEVMAddress } from "../lib/utils"
 import { Transaction } from "../services/chain/db"
 import type { EnrichedEVMTransaction } from "../services/enrichment"
 import type { HexString } from "../types"
@@ -51,8 +47,8 @@ const addActivityToState =
     chainID: string,
     transaction: Transaction | EnrichedEVMTransaction,
   ) => {
-    const activity = getActivity(transaction)
     const normalizedAddress = normalizeEVMAddress(address)
+    const activity = getActivity(transaction, normalizedAddress)
 
     activities[normalizedAddress] ??= {}
     activities[normalizedAddress][chainID] ??= []
@@ -81,7 +77,11 @@ const activitiesSlice = createSlice({
       {
         payload: { transactions, accounts },
       }: {
-        payload: { transactions: Transaction[]; accounts: AddressOnNetwork[] }
+        payload: {
+          /** Each transaction, with the normalized addresses it's activity for. */
+          transactions: { transaction: Transaction; forAccounts: string[] }[]
+          accounts: AddressOnNetwork[]
+        }
       },
     ) => {
       const activities: {
@@ -99,13 +99,13 @@ const activitiesSlice = createSlice({
       )
 
       // Add transactions
-      transactions.forEach((transaction) => {
-        const { to, from, network } = transaction
+      transactions.forEach(({ transaction, forAccounts }) => {
+        const { network } = transaction
 
         const trackedAccounts = normalizedAccounts.filter(
           ({ address, network: activeNetwork }) =>
             network.chainID === activeNetwork.chainID &&
-            (sameEVMAddress(to, address) || sameEVMAddress(from, address)),
+            forAccounts.includes(address),
         )
 
         trackedAccounts.forEach(({ address, network: { chainID } }) => {

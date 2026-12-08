@@ -955,6 +955,7 @@
       "contractCreation": "(Contract creation)",
       "transactionTo": "To:",
       "transactionFrom": "From:",
+      "otherTransfers": "+{{count}} more",
       "loadingActivities": "Digging deeper...",
       "addCustomAssetPrompt": "Can't find an asset?",
       "addCustomAssetAction": "Add custom asset"

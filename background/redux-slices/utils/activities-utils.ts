@@ -3,10 +3,14 @@ import {
   convertToEth,
   isMaxUint256,
   normalizeEVMAddress,
+  sameEVMAddress,
   weiToGwei,
 } from "../../lib/utils"
 import { Transaction } from "../../services/chain/db"
-import { EnrichedEVMTransaction } from "../../services/enrichment"
+import {
+  EnrichedEVMTransaction,
+  type TransactionAnnotation,
+} from "../../services/enrichment"
 import {
   type AssetTransferForAddress,
   getAssetTransfersForAddress,
@@ -44,6 +48,11 @@ export type Activity = {
   blockTimestamp?: number
   assetSymbol: string
   assetLogoUrl?: string
+  /**
+   * When the activity shows one of the account's token transfers, how many
+   * others the transaction has.
+   */
+  otherTransferCount?: number
 }
 
 export type ActivityDetail = {
@@ -166,8 +175,55 @@ const getFixedPointValue = (
   }
 }
 
+/**
+ * The address's token transfers in the given subannotations, leaving out
+ * transfers of untrusted tokens.
+ */
+function getTrustedAssetTransfersForAddress(
+  subannotations: TransactionAnnotation[] | undefined,
+  address: HexString,
+): AssetTransferForAddress[] {
+  return getAssetTransfersForAddress(subannotations, address).filter(
+    ({ untrustedAsset }) => untrustedAsset !== true,
+  )
+}
+
+/**
+ * When available, finds a trusted token transfer involving the account in
+ * the transaction, preferring an inbound transfer. If there are more
+ * transfers involving the account, also returns a count of those.
+ */
+function findAccountTransfer(
+  transaction: EnrichedEVMTransaction,
+  account: HexString,
+):
+  | { transfer: AssetTransferForAddress; otherTransferCount: number }
+  | undefined {
+  const transfers = getTrustedAssetTransfersForAddress(
+    transaction.annotation?.subannotations,
+    account,
+  )
+  const transfer =
+    transfers.find(({ direction }) => direction === "in") ?? transfers[0]
+
+  return transfer === undefined
+    ? undefined
+    : { transfer, otherTransferCount: transfers.length - 1 }
+}
+
+/**
+ * A transaction's activity, as seen by `account` if one is given.
+ *
+ * If the account sent or received the transaction, or the transaction is
+ * itself a token transfer, the activity describes the transaction. If the
+ * account only shows up in the transaction's trusted token transfers, the
+ * activity describes one of those transfers instead, preferring one the
+ * account received, and `otherTransferCount` counts the rest. Without an
+ * account, the activity always describes the transaction.
+ */
 export const getActivity = (
   transaction: Transaction | EnrichedEVMTransaction,
+  account?: HexString,
 ): Activity => {
   const { to, from, blockHeight, nonce, hash, blockHash, asset } = transaction
 
@@ -198,6 +254,38 @@ export const getActivity = (
       assetSymbol: getAssetSymbol(transaction),
       recipient: getRecipient(transaction),
       sender: getSender(transaction),
+    }
+
+    if (
+      account === undefined ||
+      sameEVMAddress(from, account) ||
+      sameEVMAddress(to, account) ||
+      annotation?.type === "asset-transfer"
+    ) {
+      return activity
+    }
+
+    const found = findAccountTransfer(transaction, account)
+    if (found === undefined) {
+      return activity
+    }
+
+    const { transfer, otherTransferCount } = found
+    const self = { address: account }
+    const counterparty = {
+      address: transfer.counterparty.address,
+      name: transfer.counterparty.name,
+    }
+    return {
+      ...activity,
+      type: "asset-transfer",
+      value: transfer.localizedDecimalAmount,
+      fixedPointValue: transfer.fixedPointAmount,
+      assetSymbol: transfer.assetSymbol,
+      assetLogoUrl: transfer.assetLogoUrl,
+      sender: transfer.direction === "in" ? counterparty : self,
+      recipient: transfer.direction === "in" ? self : counterparty,
+      ...(otherTransferCount > 0 && { otherTransferCount }),
     }
   }
 
@@ -277,12 +365,18 @@ export function getActivityDetails(
     ],
     balanceChanges: {
       address: accountAddress,
-      transfers: getAssetTransfersForAddress(subannotations, accountAddress),
+      transfers: getTrustedAssetTransfersForAddress(
+        subannotations,
+        accountAddress,
+      ),
     },
     ...(safeAddress !== undefined && {
       safeBalanceChanges: {
         address: safeAddress,
-        transfers: getAssetTransfersForAddress(subannotations, safeAddress),
+        transfers: getTrustedAssetTransfersForAddress(
+          subannotations,
+          safeAddress,
+        ),
       },
     }),
   }

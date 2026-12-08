@@ -1,6 +1,7 @@
 import { TransactionResponse } from "@ethersproject/providers"
 import { UnsignedTransaction } from "ethers/lib/utils"
 import logger from "../../lib/logger"
+import { mentionsAddress } from "../../lib/erc20"
 import type { HexString, NormalizedEVMAddress, UNIXTime } from "../../types"
 import type { AccountBalance, AddressOnNetwork } from "../../accounts"
 import {
@@ -289,6 +290,8 @@ export default class ChainService extends BaseService<Events> {
         },
         handler: () => {
           this.assetTransferScanner.scanHistoricTransfers()
+          // Logs its own failures.
+          void this.assetTransferScanner.continueTokenTransferBackfills()
         },
         runAtStart: false,
       },
@@ -361,12 +364,12 @@ export default class ChainService extends BaseService<Events> {
         this.getBlockData(network, blockHash),
       emitTransaction: async (transaction) => {
         const forAccounts = (await this.getAccountsToTrack())
+          .map(({ address }) => normalizeEVMAddress(address))
           .filter(
-            ({ address }) =>
+            (address) =>
               sameEVMAddress(transaction.from, address) ||
               sameEVMAddress(transaction.to, address),
           )
-          .map(({ address }) => normalizeEVMAddress(address))
         this.emitter.emit("transaction", { transaction, forAccounts })
       },
     })
@@ -923,6 +926,51 @@ export default class ChainService extends BaseService<Events> {
     this.transactionTracker.enqueueLookup(network, txHash, firstSeen, priority)
   }
 
+  /**
+   * Queues lookups for an account's transactions that aren't saved yet.
+   */
+  async enqueueTransactionLookups(
+    addressNetwork: AddressOnNetwork,
+    hashes: HexString[],
+  ): Promise<void> {
+    await this.assetTransferScanner.enqueueUnsaved(addressNetwork, hashes)
+  }
+
+  /**
+   * Looks up the transactions that sent a token to each tracked account on
+   * its network. Failures are logged.
+   */
+  async backfillTokenTransfers(
+    asset: SmartContractFungibleAsset,
+  ): Promise<void> {
+    const accounts = (await this.getAccountsToTrack()).filter(
+      ({ network }) => network.chainID === asset.homeNetwork.chainID,
+    )
+    const results = await Promise.allSettled(
+      accounts.map((addressNetwork) =>
+        this.assetTransferScanner.backfillTokenTransfers(
+          addressNetwork,
+          asset.contractAddress,
+        ),
+      ),
+    )
+    logger.errorLogRejectedPromises(
+      `Couldn't look up ${asset.symbol} transfers for`,
+      results,
+      accounts,
+    )
+  }
+
+  /** Stops backfilling the transfers of a token the user hid. */
+  async stopTokenTransferBackfills(
+    asset: SmartContractFungibleAsset,
+  ): Promise<void> {
+    await this.db.deleteTokenTransferBackfillsFor(
+      asset.homeNetwork.chainID,
+      normalizeEVMAddress(asset.contractAddress),
+    )
+  }
+
   isTransactionLookupQueued(network: EVMNetwork, txHash: HexString): boolean {
     return this.transactionTracker.isLookupQueued(network, txHash)
   }
@@ -1102,16 +1150,12 @@ export default class ChainService extends BaseService<Events> {
     this.transactionTracker.startLookups()
   }
 
+  /** Emits the account's saved transactions that mention its address. */
   async emitSavedTransactions(account: AddressOnNetwork): Promise<void> {
     const { address, network } = account
-    const transactionsForNetwork =
+    const transactions = (
       await this.db.getTransactionsForNetwork(network)
-
-    const transactions = transactionsForNetwork.filter(
-      (transaction) =>
-        sameEVMAddress(transaction.from, address) ||
-        sameEVMAddress(transaction.to, address),
-    )
+    ).filter((transaction) => mentionsAddress(transaction, address))
 
     this.emitter.emit("initializeActivitiesForAccount", {
       transactions,
