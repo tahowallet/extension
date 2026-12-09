@@ -4,9 +4,9 @@ import { ETHEREUM } from "../../../constants"
 import SerialFallbackProvider from "../serial-fallback-provider"
 import type Endpoint from "../rpc/endpoint"
 import {
-  resetForTests as resetPerfMetricsForTests,
+  resetForTests as resetPerformanceMetricsForTests,
   snapshotAndReset,
-} from "../../../lib/perf-metrics"
+} from "../../../lib/performance-metrics"
 
 const sandbox = sinon.createSandbox()
 
@@ -37,7 +37,7 @@ describe("SerialFallbackProvider circuit breaker integration", () => {
   let alchemySendStub: Sinon.SinonStub
 
   beforeEach(() => {
-    resetPerfMetricsForTests()
+    resetPerformanceMetricsForTests()
     const mockGenericProvider = new JsonRpcProvider("fake-rpc-url")
     const mockAlchemyProvider = new JsonRpcProvider("fake-alchemy-url")
     genericSendStub = sandbox
@@ -77,7 +77,7 @@ describe("SerialFallbackProvider circuit breaker integration", () => {
     ).toBeGreaterThan(0)
   })
 
-  it("records the breaker transition to open in perf metrics", async () => {
+  it("records the breaker transition to open in performance metrics", async () => {
     tripBreakerOpen(fallbackProvider, 0)
     const snapshot = snapshotAndReset()
     const primary = snapshot.chains[ETHEREUM.chainID].providers.find(

@@ -1,6 +1,6 @@
 import Dexie from "dexie"
 import { OneTimeAnalyticsEvent } from "../../lib/posthog"
-import type { SavedPerformanceMetrics } from "../../lib/perf-metrics"
+import type { SavedPerformanceMetrics } from "../../lib/performance-metrics"
 
 export interface AnalyticsUUID {
   uuid: string

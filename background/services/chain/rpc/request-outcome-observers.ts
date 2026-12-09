@@ -5,7 +5,7 @@ import {
   recordRequestFailed,
   recordRequestSent,
   recordRequestSucceeded,
-} from "../../../lib/perf-metrics"
+} from "../../../lib/performance-metrics"
 import type Endpoint from "./endpoint"
 import type EndpointPool from "./endpoint-pool"
 import { NoEndpointAvailableError } from "./endpoint"

@@ -21,8 +21,8 @@ export enum AnalyticsEvent {
   CAMPAIGN_MEZO_NFT_BORROW_BANNER = "in_wallet-borrow_musd",
   CAMPAIGN_MEZO_NFT_CLAIM_NFT_BANNER = "in_wallet-visit_store",
   // Aggregate performance counters flushed periodically from the chain
-  // provider layer. Payload shape is defined by PerfMetricsSnapshot.
-  PERF_METRICS_FLUSH = "Performance Metrics Flush",
+  // provider layer. Payload shape is defined by PerformanceMetricsSnapshot.
+  PERFORMANCE_METRICS_FLUSH = "Performance Metrics Flush",
   // The background's event loop went longer than STALL_THRESHOLD_MS without
   // a turn. Sent once per STALL_REPORT_INTERVAL_MS window that had stalls,
   // summarizing them and the work that was running during them.

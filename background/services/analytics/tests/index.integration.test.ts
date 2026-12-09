@@ -24,8 +24,8 @@ import * as posthog from "../../../lib/posthog"
 import {
   recordRequestSent,
   recordRequestSucceeded,
-  resetForTests as resetPerfMetricsForTests,
-} from "../../../lib/perf-metrics"
+  resetForTests as resetPerformanceMetricsForTests,
+} from "../../../lib/performance-metrics"
 
 const { AnalyticsEvent } = posthog
 
@@ -208,9 +208,9 @@ describe("AnalyticsService", () => {
     })
   })
 
-  describe("perf metrics flush", () => {
+  describe("performance metrics flush", () => {
     beforeEach(async () => {
-      resetPerfMetricsForTests()
+      resetPerformanceMetricsForTests()
       jest.spyOn(analyticsService, "sendAnalyticsEvent")
       jest
         .spyOn(preferenceService, "getAnalyticsPreferences")
@@ -225,7 +225,7 @@ describe("AnalyticsService", () => {
     })
 
     it("does not emit when the counter window is empty", async () => {
-      await analyticsService["flushPerfMetrics"]()
+      await analyticsService["flushPerformanceMetrics"]()
       expect(analyticsService.sendAnalyticsEvent).not.toHaveBeenCalled()
     })
 
@@ -233,13 +233,13 @@ describe("AnalyticsService", () => {
       recordRequestSent("1", 0)
       recordRequestSucceeded("1", 0, 120)
 
-      await analyticsService["flushPerfMetrics"]()
+      await analyticsService["flushPerformanceMetrics"]()
 
       expect(analyticsService.sendAnalyticsEvent).toHaveBeenCalledTimes(1)
       const [eventName, payload] = (
         analyticsService.sendAnalyticsEvent as jest.Mock
       ).mock.calls[0]
-      expect(eventName).toBe(AnalyticsEvent.PERF_METRICS_FLUSH)
+      expect(eventName).toBe(AnalyticsEvent.PERFORMANCE_METRICS_FLUSH)
       expect(payload).toMatchObject({
         chains: {
           "1": {
@@ -258,10 +258,10 @@ describe("AnalyticsService", () => {
 
     it("resets counters after a flush so the next window starts clean", async () => {
       recordRequestSent("1", 0)
-      await analyticsService["flushPerfMetrics"]()
+      await analyticsService["flushPerformanceMetrics"]()
       ;(analyticsService.sendAnalyticsEvent as jest.Mock).mockClear()
 
-      await analyticsService["flushPerfMetrics"]()
+      await analyticsService["flushPerformanceMetrics"]()
       expect(analyticsService.sendAnalyticsEvent).not.toHaveBeenCalled()
     })
   })
@@ -313,18 +313,18 @@ describe("AnalyticsService", () => {
 
   describe("performance metrics across restarts", () => {
     beforeEach(async () => {
-      resetPerfMetricsForTests()
+      resetPerformanceMetricsForTests()
       await analyticsService["db"].table("pendingPerformanceMetrics").clear()
     })
 
     afterEach(() => {
-      resetPerfMetricsForTests()
+      resetPerformanceMetricsForTests()
     })
 
     /** Saves the performance metrics, then starts a new service as a restart would. */
     const restart = async () => {
       await analyticsService["savePendingPerformanceMetrics"]()
-      resetPerfMetricsForTests()
+      resetPerformanceMetricsForTests()
       const restarted = await createAnalyticsService()
       await restarted["restorePendingPerformanceMetrics"]()
       return restarted
@@ -345,7 +345,7 @@ describe("AnalyticsService", () => {
       await restarted["reportPerformanceMetrics"]()
 
       expect(send).toHaveBeenCalledWith(
-        AnalyticsEvent.PERF_METRICS_FLUSH,
+        AnalyticsEvent.PERFORMANCE_METRICS_FLUSH,
         expect.objectContaining({
           chains: {
             "1": {

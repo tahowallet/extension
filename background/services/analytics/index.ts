@@ -28,7 +28,7 @@ import {
   restorePerformanceMetrics,
   savePerformanceMetrics,
   snapshotAndReset,
-} from "../../lib/perf-metrics"
+} from "../../lib/performance-metrics"
 import {
   onEventLoopStall,
   Stall,
@@ -51,6 +51,9 @@ export const PERFORMANCE_METRICS_REPORT_INTERVAL_MINUTES = 24 * 60
  * this long.
  */
 const PERFORMANCE_METRICS_SAVE_INTERVAL_MS = MINUTE
+
+/** The name the daily report's alarm had before it was renamed. */
+const LEGACY_REPORT_ALARM = "flushPerfMetrics"
 
 /** How many of the most frequent activities a stall report names. */
 const STALL_REPORT_TOP_ACTIVITIES = 5
@@ -111,9 +114,7 @@ export default class AnalyticsService extends BaseService<Events> {
     private preferenceService: PreferenceService,
   ) {
     super({
-      // Named for what it first did; renaming it would leave the old alarm
-      // registered and firing.
-      flushPerfMetrics: {
+      reportPerformanceMetrics: {
         schedule: {
           periodInMinutes: PERFORMANCE_METRICS_REPORT_INTERVAL_MINUTES,
         },
@@ -162,6 +163,10 @@ export default class AnalyticsService extends BaseService<Events> {
 
   protected override async internalStartService(): Promise<void> {
     await super.internalStartService()
+    // The daily report's alarm used to be named for flushing performance
+    // metrics every three hours. Alarms outlive updates, so the old one would
+    // otherwise keep firing.
+    await browser.alarms.clear(LEGACY_REPORT_ALARM)
     await this.restorePendingPerformanceMetrics()
     this.#stopWatchingStalls = onEventLoopStall((stall) =>
       this.recordStall(stall),
@@ -272,13 +277,13 @@ export default class AnalyticsService extends BaseService<Events> {
   }
 
   /**
-   * Drains the in-memory perf metrics collector and, if the snapshot contains
+   * Drains the in-memory performance metrics collector and, if the snapshot contains
    * any observations and analytics are enabled, emits it as a single event.
    *
    * Kept best-effort: failing to flush should never interfere with the rest
    * of the service, since the next report will pick up a fresh window.
    */
-  private async flushPerfMetrics(): Promise<void> {
+  private async flushPerformanceMetrics(): Promise<void> {
     try {
       const snapshot = snapshotAndReset()
       const hasChains = Object.keys(snapshot.chains).length > 0
@@ -286,7 +291,7 @@ export default class AnalyticsService extends BaseService<Events> {
         return
       }
 
-      await this.sendAnalyticsEvent(AnalyticsEvent.PERF_METRICS_FLUSH, {
+      await this.sendAnalyticsEvent(AnalyticsEvent.PERFORMANCE_METRICS_FLUSH, {
         windowStartedAt: snapshot.windowStartedAt,
         takenAt: snapshot.takenAt,
         windowDurationMs: snapshot.takenAt - snapshot.windowStartedAt,
@@ -304,7 +309,7 @@ export default class AnalyticsService extends BaseService<Events> {
    * and saves the emptied windows so a restart doesn't send them again.
    */
   private async reportPerformanceMetrics(): Promise<void> {
-    await this.flushPerfMetrics()
+    await this.flushPerformanceMetrics()
     this.reportStalls()
     await this.savePendingPerformanceMetrics()
   }

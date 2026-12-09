@@ -20,7 +20,10 @@ import { allAliases } from "../../redux-slices/utils"
 import { diff as deepDiff, patch } from "./differ"
 import logger from "../../lib/logger"
 import { recordActivity } from "../../lib/stall-watch"
-import { recordReduxDiff, recordReduxPersist } from "../../lib/perf-metrics"
+import {
+  recordReduxDiff,
+  recordReduxPersist,
+} from "../../lib/performance-metrics"
 import {
   finishInterruptedStorageRewrite,
   rewriteStorage,

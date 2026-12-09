@@ -4,9 +4,9 @@ import { ETHEREUM } from "../../../constants"
 import logger from "../../../lib/logger"
 import SerialFallbackProvider from "../serial-fallback-provider"
 import {
-  resetForTests as resetPerfMetricsForTests,
+  resetForTests as resetPerformanceMetricsForTests,
   snapshotAndReset,
-} from "../../../lib/perf-metrics"
+} from "../../../lib/performance-metrics"
 
 const sandbox = sinon.createSandbox()
 
@@ -34,7 +34,7 @@ describe("SerialFallbackProvider single-flight coalescing", () => {
   let alchemySendStub: Sinon.SinonStub
 
   beforeEach(() => {
-    resetPerfMetricsForTests()
+    resetPerformanceMetricsForTests()
     const mockGenericProvider = new JsonRpcProvider("fake-rpc-url")
     const mockAlchemyProvider = new JsonRpcProvider("fake-alchemy-url")
     genericSendStub = sandbox

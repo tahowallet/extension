@@ -119,7 +119,7 @@ function freshReduxCounters(): ReduxCounters {
   }
 }
 
-export type PerfMetricsSnapshot = {
+export type PerformanceMetricsSnapshot = {
   windowStartedAt: number
   takenAt: number
   chains: Record<
@@ -310,9 +310,9 @@ export function recordCircuitBreakerTransition(
  * must not mutate it, and subsequent calls to `record*` accumulate into a
  * fresh window.
  */
-export function snapshotAndReset(): PerfMetricsSnapshot {
+export function snapshotAndReset(): PerformanceMetricsSnapshot {
   const takenAt = Date.now()
-  const snapshot: PerfMetricsSnapshot = {
+  const snapshot: PerformanceMetricsSnapshot = {
     windowStartedAt,
     takenAt,
     chains: {},
