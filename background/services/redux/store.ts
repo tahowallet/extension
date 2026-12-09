@@ -19,7 +19,11 @@ import { allAliases } from "../../redux-slices/utils"
 
 import { diff as deepDiff, patch } from "./differ"
 import logger from "../../lib/logger"
-import { recordReduxDiff, recordReduxPersist } from "../../lib/perf-metrics"
+import { recordActivity } from "../../lib/stall-watch"
+import {
+  recordReduxDiff,
+  recordReduxPersist,
+} from "../../lib/performance-metrics"
 import {
   finishInterruptedStorageRewrite,
   rewriteStorage,
@@ -30,6 +34,24 @@ import {
  * rewritten to remove it from disk.
  */
 const FIRST_VERSION_WITHOUT_RECOVERY_PHRASE = 40
+
+/**
+ * How long, in ms, diffing the store for the UI can take before it's logged
+ * as slow. Diffing is synchronous, so nothing else in the background runs
+ * while it does. Encoding the store to persist it is held to the same
+ * threshold for the same reason.
+ */
+const SLOW_DIFF_MS = 200
+/**
+ * How long, in ms, a synchronous dispatch has to take before it's recorded as
+ * an activity, for attributing event loop stalls to it.
+ */
+const SLOW_DISPATCH_MS = 20
+/**
+ * How long, in ms, a dispatched thunk's reply can wait for pending store
+ * updates to reach the UI before the wait is logged as slow.
+ */
+const SLOW_UPDATE_WAIT_MS = 1_000
 
 // Manifest v3/webext-redux v3 requirement, create at the top level to properly
 // attach to event handlers.
@@ -75,13 +97,31 @@ async function persistStoreBsae<T>(state: T) {
   persistInFlight = true
   try {
     const startedAt = Date.now()
+    const encodeActivityStartedAt = performance.now()
     // Browser extension storage supports JSON natively, despite that we have
     // to stringify to preserve BigInts
     const encoded = encodeJSON(state)
+    const encodeDuration = Date.now() - startedAt
+    // Encoding is synchronous and covers the whole state, so a slow encode
+    // stalls the background like a slow diff does.
+    if (encodeDuration >= SLOW_DISPATCH_MS) {
+      recordActivity("store persist", encodeActivityStartedAt)
+    }
+
+    const writeStartedAt = Date.now()
     await browser.storage.local.set({
       state: encoded,
       version: REDUX_STATE_VERSION,
     })
+    const writeDuration = Date.now() - writeStartedAt
+
+    if (encodeDuration >= SLOW_DIFF_MS) {
+      logger.warn(
+        `Encoding the store to persist it took ${encodeDuration}ms for ` +
+          `${encoded.length} characters, and writing it took ` +
+          `${writeDuration}ms.`,
+      )
+    }
     recordReduxPersist(Date.now() - startedAt, encoded.length)
   } finally {
     persistInFlight = false
@@ -115,6 +155,22 @@ const persistStore = debounce(persistStoreBsae, PERSIST_INTERVAL_MS, {
   trailing: true,
   maxWait: PERSIST_INTERVAL_MS,
 })
+
+/**
+ * Times each dispatch's synchronous work, including reducers and every other
+ * middleware, and records slow ones as activities. Event loop stalls caused
+ * by expensive actions, or by expensive middleware such as development
+ * builds' state checks, then name the action.
+ */
+const timeDispatches: Middleware = () => (next) => (action) => {
+  const startedAt = performance.now()
+  const result = next(action)
+  if (performance.now() - startedAt >= SLOW_DISPATCH_MS) {
+    const { type } = action as { type?: unknown }
+    recordActivity(`action ${String(type)}`, startedAt)
+  }
+  return result
+}
 
 const reduxCache: Middleware = (store) => (next) => (action) => {
   const result = next(action)
@@ -212,6 +268,7 @@ export function initializeStore<ThunkArgType>(
       // Process aliases before all other middleware, and cache the redux store
       // after all middleware gets a chance to run.
       middleware.unshift(alias(allAliases))
+      middleware.unshift(timeDispatches)
       middleware.push(reduxCache)
 
       return middleware
@@ -245,8 +302,16 @@ export function initializeStore<ThunkArgType>(
     (lastState, newState, updateFn) => {
       if (lastState !== newState) {
         const diffStartedAt = Date.now()
+        const diffActivityStartedAt = performance.now()
         const diff = deepDiff(lastState, newState)
-        recordReduxDiff(Date.now() - diffStartedAt)
+        const diffDuration = Date.now() - diffStartedAt
+        if (diffDuration >= SLOW_DISPATCH_MS) {
+          recordActivity("store diff for the UI", diffActivityStartedAt)
+        }
+        recordReduxDiff(diffDuration)
+        if (diffDuration >= SLOW_DIFF_MS) {
+          logger.warn(`Diffing the store for the UI took ${diffDuration}ms.`)
+        }
 
         if (diff !== undefined) {
           updateFn(newState, [diff])
@@ -287,7 +352,14 @@ export function initializeStore<ThunkArgType>(
         // By this time, all pending updates should've been tracked.
         // since we're dealing with a thunk, we need to wait for
         // the store to be updated
+        const waitStartedAt = Date.now()
         await storeUpdateLock
+        const waited = Date.now() - waitStartedAt
+        if (waited >= SLOW_UPDATE_WAIT_MS) {
+          logger.warn(
+            `A dispatch's reply waited ${waited}ms for store updates to reach the UI.`,
+          )
+        }
 
         send({
           error: null,

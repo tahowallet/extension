@@ -4,7 +4,11 @@ import browser from "webextension-polyfill"
 import type { ServiceCreatorFunction, ServiceLifecycleEvents } from "../types"
 
 import BaseService from "../base"
-import { AnalyticsDatabase, getOrCreateDB } from "./db"
+import {
+  AnalyticsDatabase,
+  getOrCreateDB,
+  PendingPerformanceMetrics,
+} from "./db"
 import {
   AnalyticsEvent,
   deletePerson,
@@ -20,12 +24,53 @@ import SigningService, {
 } from "../signing"
 import InternalSignerService from "../internal-signer"
 import { assertUnreachable } from "../../lib/utils/type-guards"
-import { snapshotAndReset } from "../../lib/perf-metrics"
+import {
+  restorePerformanceMetrics,
+  savePerformanceMetrics,
+  snapshotAndReset,
+} from "../../lib/performance-metrics"
+import {
+  onEventLoopStall,
+  Stall,
+  STALL_THRESHOLD_MS,
+  topActivities,
+} from "../../lib/stall-watch"
+import { MINUTE } from "../../constants"
 
-// Perf metrics are aggregated in memory and flushed at a cadence long enough
-// that a typical wallet session contributes at most a handful of events,
-// but short enough to produce multiple samples per day for active users.
-const PERF_METRICS_FLUSH_INTERVAL_MINUTES = 180
+/**
+ * How often, in minutes, performance metrics are reported: the performance
+ * metrics collected since the last report, and a summary of the background stalls
+ * seen since then. Each install sends at most one of each a day.
+ */
+export const PERFORMANCE_METRICS_REPORT_INTERVAL_MINUTES = 24 * 60
+
+/**
+ * How often, in ms, the performance metrics being collected are saved. Extension service
+ * workers stop after half a minute without events, so performance metrics kept only in
+ * memory would rarely last a day; saving them bounds what a stop loses to
+ * this long.
+ */
+const PERFORMANCE_METRICS_SAVE_INTERVAL_MS = MINUTE
+
+/** The name the daily report's alarm had before it was renamed. */
+const LEGACY_REPORT_ALARM = "flushPerfMetrics"
+
+/** How many of the most frequent activities a stall report names. */
+const STALL_REPORT_TOP_ACTIVITIES = 5
+
+/** The stalls seen in one reporting window. */
+type StallWindow = {
+  count: number
+  longestMs: number
+  totalMs: number
+  since: number
+  /** How many stalls fell in each duration range. */
+  durations: { under250Ms: number; under1000Ms: number; over1000Ms: number }
+  /** How many stalls had no tracked work running. */
+  untracked: number
+  /** How many stalls each tracked activity overlapped. */
+  during: Map<string, number>
+}
 
 const chainSpecificOneTimeEvents = [OneTimeAnalyticsEvent.CHAIN_ADDED]
 interface Events extends ServiceLifecycleEvents {
@@ -69,11 +114,11 @@ export default class AnalyticsService extends BaseService<Events> {
     private preferenceService: PreferenceService,
   ) {
     super({
-      flushPerfMetrics: {
-        schedule: { periodInMinutes: PERF_METRICS_FLUSH_INTERVAL_MINUTES },
-        handler: () => {
-          this.flushPerfMetrics()
+      reportPerformanceMetrics: {
+        schedule: {
+          periodInMinutes: PERFORMANCE_METRICS_REPORT_INTERVAL_MINUTES,
         },
+        handler: () => this.reportPerformanceMetrics(),
       },
     })
 
@@ -106,8 +151,29 @@ export default class AnalyticsService extends BaseService<Events> {
     )
   }
 
+  /** Stalls seen in the current reporting window, if any. */
+  #stalls: StallWindow | undefined
+
+  #performanceMetricsSaveTimer: ReturnType<typeof setInterval> | undefined
+
+  /** The performance metrics as last saved, to skip saving them again unchanged. */
+  #savedPerformanceMetrics: string | undefined
+
+  #stopWatchingStalls: (() => void) | undefined
+
   protected override async internalStartService(): Promise<void> {
     await super.internalStartService()
+    // The daily report's alarm used to be named for flushing performance
+    // metrics every three hours. Alarms outlive updates, so the old one would
+    // otherwise keep firing.
+    await browser.alarms.clear(LEGACY_REPORT_ALARM)
+    await this.restorePendingPerformanceMetrics()
+    this.#stopWatchingStalls = onEventLoopStall((stall) =>
+      this.recordStall(stall),
+    )
+    this.#performanceMetricsSaveTimer = setInterval(() => {
+      void this.savePendingPerformanceMetrics()
+    }, PERFORMANCE_METRICS_SAVE_INTERVAL_MS)
     const { uuid, isNew } = await this.getOrCreateAnalyticsUUID()
 
     let { isEnabled, hasDefaultOnBeenTurnedOn } =
@@ -145,6 +211,9 @@ export default class AnalyticsService extends BaseService<Events> {
   }
 
   protected override async internalStopService(): Promise<void> {
+    this.#stopWatchingStalls?.()
+    clearInterval(this.#performanceMetricsSaveTimer)
+    await this.savePendingPerformanceMetrics()
     this.db.close()
 
     await super.internalStopService()
@@ -208,13 +277,13 @@ export default class AnalyticsService extends BaseService<Events> {
   }
 
   /**
-   * Drains the in-memory perf metrics collector and, if the snapshot contains
+   * Drains the in-memory performance metrics collector and, if the snapshot contains
    * any observations and analytics are enabled, emits it as a single event.
    *
    * Kept best-effort: failing to flush should never interfere with the rest
-   * of the service, since the next interval will pick up a fresh window.
+   * of the service, since the next report will pick up a fresh window.
    */
-  private async flushPerfMetrics(): Promise<void> {
+  private async flushPerformanceMetrics(): Promise<void> {
     try {
       const snapshot = snapshotAndReset()
       const hasChains = Object.keys(snapshot.chains).length > 0
@@ -222,7 +291,7 @@ export default class AnalyticsService extends BaseService<Events> {
         return
       }
 
-      await this.sendAnalyticsEvent(AnalyticsEvent.PERF_METRICS_FLUSH, {
+      await this.sendAnalyticsEvent(AnalyticsEvent.PERFORMANCE_METRICS_FLUSH, {
         windowStartedAt: snapshot.windowStartedAt,
         takenAt: snapshot.takenAt,
         windowDurationMs: snapshot.takenAt - snapshot.windowStartedAt,
@@ -232,6 +301,139 @@ export default class AnalyticsService extends BaseService<Events> {
     } catch (error) {
       logger.debug("Perf metrics flush failed: ", error)
     }
+  }
+
+  /**
+   * Sends the day's performance metrics, the performance metrics and the stall
+   * summary,
+   * and saves the emptied windows so a restart doesn't send them again.
+   */
+  private async reportPerformanceMetrics(): Promise<void> {
+    await this.flushPerformanceMetrics()
+    this.reportStalls()
+    await this.savePendingPerformanceMetrics()
+  }
+
+  /**
+   * Saves the performance metrics being collected to the analytics database, unless they're
+   * unchanged since they were last saved. Kept best-effort: a failed save
+   * only risks losing performance metrics if the background stops before the next one.
+   */
+  private async savePendingPerformanceMetrics(): Promise<void> {
+    const stalls = this.#stalls
+    const pending: PendingPerformanceMetrics = {
+      performanceMetrics: savePerformanceMetrics(),
+      ...(stalls === undefined
+        ? {}
+        : { stalls: { ...stalls, during: Object.fromEntries(stalls.during) } }),
+    }
+    const encoded = JSON.stringify(pending)
+    if (encoded === this.#savedPerformanceMetrics) return
+    try {
+      await this.db.setPendingPerformanceMetrics(pending)
+      this.#savedPerformanceMetrics = encoded
+    } catch (error) {
+      logger.debug("Saving performance metrics failed: ", error)
+    }
+  }
+
+  /**
+   * Adds the performance metrics saved before the background last stopped to the ones
+   * collected since it started, so a day's performance metrics survive the service worker
+   * stopping. Kept best-effort: unreadable saved performance metrics are dropped.
+   */
+  private async restorePendingPerformanceMetrics(): Promise<void> {
+    try {
+      const saved = await this.db.getPendingPerformanceMetrics()
+      if (saved === undefined) return
+      restorePerformanceMetrics(saved.performanceMetrics)
+      if (saved.stalls !== undefined) {
+        const { during, ...counts } = saved.stalls
+        const restored: StallWindow = {
+          ...counts,
+          durations: { ...counts.durations },
+          during: new Map(Object.entries(during)),
+        }
+        const current = this.#stalls
+        if (current !== undefined) {
+          restored.count += current.count
+          restored.longestMs = Math.max(restored.longestMs, current.longestMs)
+          restored.totalMs += current.totalMs
+          restored.untracked += current.untracked
+          restored.durations.under250Ms += current.durations.under250Ms
+          restored.durations.under1000Ms += current.durations.under1000Ms
+          restored.durations.over1000Ms += current.durations.over1000Ms
+          current.during.forEach((count, label) =>
+            restored.during.set(
+              label,
+              (restored.during.get(label) ?? 0) + count,
+            ),
+          )
+        }
+        this.#stalls = restored
+      }
+    } catch (error) {
+      logger.debug("Restoring performance metrics failed: ", error)
+    }
+  }
+
+  /**
+   * Records a background stall in the current reporting window, which the
+   * first stall since the last report opens. Every stall in it is reported
+   * together in a single event with the next daily report.
+   */
+  private recordStall({ durationMs, during }: Stall, now = Date.now()): void {
+    let stalls = this.#stalls
+    if (stalls === undefined) {
+      stalls = {
+        count: 0,
+        longestMs: 0,
+        totalMs: 0,
+        since: now,
+        durations: { under250Ms: 0, under1000Ms: 0, over1000Ms: 0 },
+        untracked: 0,
+        during: new Map(),
+      }
+      this.#stalls = stalls
+    }
+    stalls.count += 1
+    stalls.longestMs = Math.max(stalls.longestMs, durationMs)
+    stalls.totalMs += durationMs
+    if (durationMs < 250) stalls.durations.under250Ms += 1
+    else if (durationMs < 1_000) stalls.durations.under1000Ms += 1
+    else stalls.durations.over1000Ms += 1
+    if (during.length === 0) stalls.untracked += 1
+    during.forEach((label) =>
+      stalls.during.set(label, (stalls.during.get(label) ?? 0) + 1),
+    )
+  }
+
+  /**
+   * Sends a {@link AnalyticsEvent.BACKGROUND_STALLED} event summarizing the
+   * stalls in the current reporting window, if there were any, and closes the
+   * window.
+   */
+  private reportStalls(now = Date.now()): void {
+    const stalls = this.#stalls
+    if (stalls === undefined) return
+    this.#stalls = undefined
+
+    this.sendAnalyticsEvent(AnalyticsEvent.BACKGROUND_STALLED, {
+      stalls: stalls.count,
+      longestMs: Math.round(stalls.longestMs),
+      totalMs: Math.round(stalls.totalMs),
+      durations: stalls.durations,
+      // Stalls during which no tracked work was running.
+      untracked: stalls.untracked,
+      // The tracked work, such as thunks, alarms and slow actions, that was
+      // running during the most stalls, as "label ×count".
+      during: topActivities(stalls.during, STALL_REPORT_TOP_ACTIVITIES),
+      thresholdMs: STALL_THRESHOLD_MS,
+      windowStartedAt: stalls.since,
+      windowDurationMs: now - stalls.since,
+    }).catch((error) => {
+      logger.debug("Reporting background stalls failed: ", error)
+    })
   }
 
   async removeAnalyticsData(): Promise<void> {

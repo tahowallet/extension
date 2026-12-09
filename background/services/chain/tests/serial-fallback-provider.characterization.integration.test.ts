@@ -4,9 +4,9 @@ import { ETHEREUM, MEZO, OPTIMISM } from "../../../constants"
 import SerialFallbackProvider from "../serial-fallback-provider"
 import { NetworkReachabilityState } from "../network-reachability"
 import {
-  resetForTests as resetPerfMetricsForTests,
+  resetForTests as resetPerformanceMetricsForTests,
   snapshotAndReset,
-} from "../../../lib/perf-metrics"
+} from "../../../lib/performance-metrics"
 
 const sandbox = sinon.createSandbox()
 
@@ -313,7 +313,7 @@ describe("SerialFallbackProvider characterization", () => {
         )
 
     beforeEach(() => {
-      resetPerfMetricsForTests()
+      resetPerformanceMetricsForTests()
       reported = []
       first = stubbed("first")
       second = stubbed("second")
@@ -388,7 +388,7 @@ describe("SerialFallbackProvider characterization", () => {
 
     it("counts nothing for a cache hit or eth_chainId", async () => {
       await provider.send("eth_getCode", ["0xabc", "latest"])
-      resetPerfMetricsForTests()
+      resetPerformanceMetricsForTests()
 
       await provider.send("eth_getCode", ["0xabc", "latest"])
       await provider.send("eth_chainId", [])

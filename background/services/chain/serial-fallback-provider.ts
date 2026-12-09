@@ -17,7 +17,7 @@ import {
   recordReconnectFailed,
   recordReconnectSucceeded,
   recordSingleFlightCoalesce,
-} from "../../lib/perf-metrics"
+} from "../../lib/performance-metrics"
 import Endpoint, { EndpointConfig, EndpointKind } from "./rpc/endpoint"
 import EndpointPool from "./rpc/endpoint-pool"
 import { endpointLabel } from "./rpc/endpoint-label"

@@ -1,14 +1,43 @@
 import Dexie from "dexie"
 import { OneTimeAnalyticsEvent } from "../../lib/posthog"
+import type { SavedPerformanceMetrics } from "../../lib/performance-metrics"
 
 export interface AnalyticsUUID {
   uuid: string
 }
 
+/** A stall reporting window as it's saved, with plain objects for maps. */
+export type SavedStallWindow = {
+  count: number
+  longestMs: number
+  totalMs: number
+  since: number
+  durations: { under250Ms: number; under1000Ms: number; over1000Ms: number }
+  untracked: number
+  during: Record<string, number>
+}
+
+/**
+ * The performance metrics collected since they were last reported, saved so
+ * they outlive the service worker until the next daily report.
+ */
+export type PendingPerformanceMetrics = {
+  performanceMetrics: SavedPerformanceMetrics
+  stalls?: SavedStallWindow
+}
+
+/** The key the one pending performance metrics record is saved under. */
+const PENDING_PERFORMANCE_METRICS_KEY = "background"
+
 export class AnalyticsDatabase extends Dexie {
   private analyticsUUID!: Dexie.Table<AnalyticsUUID, number>
 
   private oneTimeEvent!: Dexie.Table<{ name: string }, number>
+
+  private pendingPerformanceMetrics!: Dexie.Table<
+    PendingPerformanceMetrics & { key: string },
+    string
+  >
 
   constructor() {
     super("tally/analytics")
@@ -34,6 +63,10 @@ export class AnalyticsDatabase extends Dexie {
         name: OneTimeAnalyticsEvent.ONBOARDING_FINISHED,
       })
     })
+
+    this.version(4).stores({
+      pendingPerformanceMetrics: "&key",
+    })
   }
 
   async getAnalyticsUUID(): Promise<string | undefined> {
@@ -50,6 +83,33 @@ export class AnalyticsDatabase extends Dexie {
 
   async setOneTimeEvent(name: string): Promise<void> {
     await this.oneTimeEvent.add({ name })
+  }
+
+  /** Returns the performance metrics saved since the last report, if any. */
+  async getPendingPerformanceMetrics(): Promise<
+    PendingPerformanceMetrics | undefined
+  > {
+    const record = await this.pendingPerformanceMetrics.get(
+      PENDING_PERFORMANCE_METRICS_KEY,
+    )
+    if (record === undefined) return undefined
+    const { key: _key, ...pending } = record
+    return pending
+  }
+
+  /**
+   * Saves the performance metrics collected since the last report, replacing
+   * any saved before.
+   *
+   * @param pending The performance metrics collected so far.
+   */
+  async setPendingPerformanceMetrics(
+    pending: PendingPerformanceMetrics,
+  ): Promise<void> {
+    await this.pendingPerformanceMetrics.put({
+      ...pending,
+      key: PENDING_PERFORMANCE_METRICS_KEY,
+    })
   }
 }
 export async function getOrCreateDB(): Promise<AnalyticsDatabase> {

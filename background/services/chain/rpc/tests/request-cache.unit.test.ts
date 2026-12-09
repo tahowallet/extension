@@ -9,7 +9,10 @@ import {
 import Endpoint from "../endpoint"
 import EndpointPool from "../endpoint-pool"
 import { NetworkReachabilityTracker } from "../../network-reachability"
-import { resetForTests, snapshotAndReset } from "../../../../lib/perf-metrics"
+import {
+  resetForTests,
+  snapshotAndReset,
+} from "../../../../lib/performance-metrics"
 import type { RpcRequest } from "../failover-executor"
 
 const deferred = () => {

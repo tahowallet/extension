@@ -15,17 +15,23 @@ import {
   jest,
 } from "bun:test"
 import browser from "webextension-polyfill"
-import AnalyticsService from ".."
+import AnalyticsService, {
+  PERFORMANCE_METRICS_REPORT_INTERVAL_MINUTES,
+} from ".."
 import { createAnalyticsService } from "../../../tests/factories"
 import PreferenceService from "../../preferences"
 import * as posthog from "../../../lib/posthog"
 import {
   recordRequestSent,
   recordRequestSucceeded,
-  resetForTests as resetPerfMetricsForTests,
-} from "../../../lib/perf-metrics"
+  resetForTests as resetPerformanceMetricsForTests,
+} from "../../../lib/performance-metrics"
 
 const { AnalyticsEvent } = posthog
+
+/** How long, in ms, a performance metrics report window lasts. */
+const REPORT_INTERVAL_MS =
+  PERFORMANCE_METRICS_REPORT_INTERVAL_MINUTES * 60 * 1000
 
 describe("AnalyticsService", () => {
   let analyticsService: AnalyticsService
@@ -202,9 +208,9 @@ describe("AnalyticsService", () => {
     })
   })
 
-  describe("perf metrics flush", () => {
+  describe("performance metrics flush", () => {
     beforeEach(async () => {
-      resetPerfMetricsForTests()
+      resetPerformanceMetricsForTests()
       jest.spyOn(analyticsService, "sendAnalyticsEvent")
       jest
         .spyOn(preferenceService, "getAnalyticsPreferences")
@@ -219,7 +225,7 @@ describe("AnalyticsService", () => {
     })
 
     it("does not emit when the counter window is empty", async () => {
-      await analyticsService["flushPerfMetrics"]()
+      await analyticsService["flushPerformanceMetrics"]()
       expect(analyticsService.sendAnalyticsEvent).not.toHaveBeenCalled()
     })
 
@@ -227,13 +233,13 @@ describe("AnalyticsService", () => {
       recordRequestSent("1", 0)
       recordRequestSucceeded("1", 0, 120)
 
-      await analyticsService["flushPerfMetrics"]()
+      await analyticsService["flushPerformanceMetrics"]()
 
       expect(analyticsService.sendAnalyticsEvent).toHaveBeenCalledTimes(1)
       const [eventName, payload] = (
         analyticsService.sendAnalyticsEvent as jest.Mock
       ).mock.calls[0]
-      expect(eventName).toBe(AnalyticsEvent.PERF_METRICS_FLUSH)
+      expect(eventName).toBe(AnalyticsEvent.PERFORMANCE_METRICS_FLUSH)
       expect(payload).toMatchObject({
         chains: {
           "1": {
@@ -252,11 +258,129 @@ describe("AnalyticsService", () => {
 
     it("resets counters after a flush so the next window starts clean", async () => {
       recordRequestSent("1", 0)
-      await analyticsService["flushPerfMetrics"]()
+      await analyticsService["flushPerformanceMetrics"]()
       ;(analyticsService.sendAnalyticsEvent as jest.Mock).mockClear()
 
-      await analyticsService["flushPerfMetrics"]()
+      await analyticsService["flushPerformanceMetrics"]()
       expect(analyticsService.sendAnalyticsEvent).not.toHaveBeenCalled()
+    })
+  })
+
+  describe("background stalls", () => {
+    let send: ReturnType<typeof jest.spyOn>
+
+    beforeEach(() => {
+      send = jest
+        .spyOn(analyticsService, "sendAnalyticsEvent")
+        .mockImplementation(() => Promise.resolve())
+    })
+
+    it("reports a window's stalls together once it closes", () => {
+      const start = Date.UTC(2026, 10, 4)
+      analyticsService["recordStall"](
+        { durationMs: 150, during: ["thunk history/fetchValueHistory"] },
+        start,
+      )
+      analyticsService["recordStall"](
+        { durationMs: 400, during: ["thunk history/fetchValueHistory"] },
+        start + 1_000,
+      )
+      analyticsService["recordStall"]({ durationMs: 1_200, during: [] }, start)
+      // Nothing is sent while the window is open.
+      expect(send).not.toHaveBeenCalled()
+
+      analyticsService["reportStalls"](start + REPORT_INTERVAL_MS)
+      expect(send).toHaveBeenCalledTimes(1)
+      expect(send).toHaveBeenLastCalledWith(
+        AnalyticsEvent.BACKGROUND_STALLED,
+        expect.objectContaining({
+          stalls: 3,
+          longestMs: 1_200,
+          totalMs: 1_750,
+          durations: { under250Ms: 1, under1000Ms: 1, over1000Ms: 1 },
+          untracked: 1,
+          during: ["thunk history/fetchValueHistory ×2"],
+          thresholdMs: 100,
+          windowDurationMs: REPORT_INTERVAL_MS,
+        }),
+      )
+
+      // A window without stalls sends nothing.
+      analyticsService["reportStalls"](start + 2 * REPORT_INTERVAL_MS)
+      expect(send).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe("performance metrics across restarts", () => {
+    beforeEach(async () => {
+      resetPerformanceMetricsForTests()
+      await analyticsService["db"].table("pendingPerformanceMetrics").clear()
+    })
+
+    afterEach(() => {
+      resetPerformanceMetricsForTests()
+    })
+
+    /** Saves the performance metrics, then starts a new service as a restart would. */
+    const restart = async () => {
+      await analyticsService["savePendingPerformanceMetrics"]()
+      resetPerformanceMetricsForTests()
+      const restarted = await createAnalyticsService()
+      await restarted["restorePendingPerformanceMetrics"]()
+      return restarted
+    }
+
+    it("keeps the day's performance metrics when the background restarts", async () => {
+      recordRequestSent("1", 0)
+      analyticsService["recordStall"]({ durationMs: 150, during: ["alarm a"] })
+
+      const restarted = await restart()
+      // Performance metrics recorded after the restart add to the restored ones.
+      recordRequestSent("1", 0)
+      restarted["recordStall"]({ durationMs: 300, during: ["alarm a"] })
+
+      const send = jest
+        .spyOn(restarted, "sendAnalyticsEvent")
+        .mockImplementation(() => Promise.resolve())
+      await restarted["reportPerformanceMetrics"]()
+
+      expect(send).toHaveBeenCalledWith(
+        AnalyticsEvent.PERFORMANCE_METRICS_FLUSH,
+        expect.objectContaining({
+          chains: {
+            "1": {
+              providers: [
+                expect.objectContaining({ providerIndex: 0, requestsSent: 2 }),
+              ],
+            },
+          },
+        }),
+      )
+      expect(send).toHaveBeenCalledWith(
+        AnalyticsEvent.BACKGROUND_STALLED,
+        expect.objectContaining({
+          stalls: 2,
+          longestMs: 300,
+          during: ["alarm a ×2"],
+        }),
+      )
+    })
+
+    it("doesn't send reported performance metrics again after a restart", async () => {
+      recordRequestSent("1", 0)
+      analyticsService["recordStall"]({ durationMs: 150, during: [] })
+      jest
+        .spyOn(analyticsService, "sendAnalyticsEvent")
+        .mockImplementation(() => Promise.resolve())
+      await analyticsService["reportPerformanceMetrics"]()
+
+      const restarted = await restart()
+      const send = jest
+        .spyOn(restarted, "sendAnalyticsEvent")
+        .mockImplementation(() => Promise.resolve())
+      await restarted["reportPerformanceMetrics"]()
+
+      expect(send).not.toHaveBeenCalled()
     })
   })
 })

@@ -11,9 +11,9 @@ import {
   recordSingleFlightCoalesce,
   resetForTests,
   snapshotAndReset,
-} from "../perf-metrics"
+} from "../performance-metrics"
 
-describe("perf-metrics", () => {
+describe("performance-metrics", () => {
   beforeEach(() => {
     resetForTests()
   })
