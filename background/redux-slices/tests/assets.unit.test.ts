@@ -5,9 +5,11 @@ import {
 } from "../../assets"
 import { ETH, POLYGON } from "../../constants"
 import {
+  createAccountBalance,
   createPricePoint,
   createSmartContractAsset,
 } from "../../tests/factories"
+import { updateAccountBalance } from "../accounts"
 import reducer, {
   assetsLoaded,
   initialState,
@@ -50,6 +52,46 @@ describe("Reducers", () => {
       )
 
       expect(newState.entities[id]?.metadata?.verified).toBeTruthy()
+    })
+  })
+
+  describe("updateAccountBalance", () => {
+    const balanceOf = (balanceAsset: SmartContractFungibleAsset) =>
+      updateAccountBalance({
+        balances: [
+          createAccountBalance({
+            assetAmount: { asset: balanceAsset, amount: 1n },
+          }),
+        ],
+        addressOnNetwork: {
+          address: "0x208e94d5661a73360d9387d3ca169e5c130090cd",
+          network: balanceAsset.homeNetwork,
+        },
+      })
+
+    test("adds a balance's asset that isn't stored yet", () => {
+      const state = reducer(initialState, balanceOf(asset))
+
+      expect(state.entities[getAssetEntityID(asset)]).toEqual(asset)
+    })
+
+    test("leaves an asset that's already stored as it is", () => {
+      const state = reducer(
+        initialState,
+        assetsLoaded({ assets: [asset], loadingScope: "incremental" }),
+      )
+      const stored = state.entities[getAssetEntityID(asset)]
+
+      // A balance report's copy of the asset without its token lists.
+      const newState = reducer(
+        state,
+        balanceOf({ ...asset, metadata: { tokenLists: [] } }),
+      )
+
+      expect(newState.entities[getAssetEntityID(asset)]).toBe(stored)
+      expect(
+        newState.entities[getAssetEntityID(asset)]?.metadata?.tokenLists,
+      ).toHaveLength(1)
     })
   })
 })
