@@ -343,6 +343,85 @@ export function snapshotAndReset(): PerfMetricsSnapshot {
 }
 
 /**
+ * The current window's counters in a form that can be stored as JSON, with
+ * chains and providers keyed by string rather than held in maps.
+ */
+export type SavedPerformanceMetrics = {
+  windowStartedAt: number
+  chains: Record<string, Record<string, ProviderCounters>>
+  redux: ReduxCounters
+}
+
+/**
+ * Adds every count in `from` to the matching count in `into`, keeping the
+ * larger of the two for `max`. Counts `into` doesn't have yet start at
+ * `from`'s.
+ */
+function addCounts(into: object, from: object): void {
+  Object.entries(from).forEach(([key, value]: [string, unknown]) => {
+    const current: unknown = Reflect.get(into, key)
+    if (typeof value === "number") {
+      if (typeof current !== "number") {
+        Reflect.set(into, key, value)
+      } else {
+        Reflect.set(
+          into,
+          key,
+          key === "max" ? Math.max(current, value) : current + value,
+        )
+      }
+    } else if (typeof value === "object" && value !== null) {
+      if (typeof current === "object" && current !== null) {
+        addCounts(current, value)
+      } else {
+        Reflect.set(into, key, structuredClone(value))
+      }
+    }
+  })
+}
+
+/**
+ * Returns the current window's counters, to be saved so they survive the
+ * background restarting. Extension service workers stop after half a minute
+ * without events, and the window only closes once a day, so counters kept
+ * only in memory would rarely last until then.
+ */
+export function savePerformanceMetrics(): SavedPerformanceMetrics {
+  const savedChains: SavedPerformanceMetrics["chains"] = {}
+  chains.forEach((chain, chainID) => {
+    savedChains[chainID] = Object.fromEntries(
+      Array.from(chain.providers.entries()).map(([index, counters]) => [
+        String(index),
+        counters,
+      ]),
+    )
+  })
+  return structuredClone({ windowStartedAt, chains: savedChains, redux })
+}
+
+/**
+ * Adds counters saved by {@link savePerformanceMetrics} before the background
+ * restarted into the current window, which then starts when the saved one
+ * did.
+ *
+ * Note that counters recorded since the restart are kept and added to, since
+ * requests often start before the saved counters have been read back.
+ *
+ * @param saved The counters saved before the background restarted.
+ */
+export function restorePerformanceMetrics(
+  saved: SavedPerformanceMetrics,
+): void {
+  windowStartedAt = Math.min(windowStartedAt, saved.windowStartedAt)
+  Object.entries(saved.chains).forEach(([chainID, providers]) => {
+    Object.entries(providers).forEach(([index, counters]) => {
+      addCounts(providerBucket(chainID, Number(index)), counters)
+    })
+  })
+  addCounts(redux, saved.redux)
+}
+
+/**
  * Test-only reset. Production code should call `snapshotAndReset` instead;
  * resetting without taking the snapshot discards data silently.
  */
