@@ -123,11 +123,19 @@ const assetsSlice = createSlice({
     },
   },
   extraReducers: (builder) => {
-    // When account balances arrive, ensure each balance's asset is in the
-    // entity table. This guarantees that selectors can always hydrate a
-    // normalized balance into a full AnyAssetAmount.
+    // Adds the assets of arriving account balances that aren't in the entity
+    // table yet, so selectors can always hydrate a normalized balance into a
+    // full AnyAssetAmount.
+    //
+    // Note that assets already in the table are left as they are. A balance
+    // carries its own copy of its asset, which can lack metadata the stored
+    // asset has, such as the token lists that make it trusted, so merging it
+    // in could drop that metadata; metadata changes arrive through
+    // assetsLoaded instead. Merging also replaced every refreshed asset with
+    // a new object, which made the store diff for the UI walk all of them on
+    // every balance refresh.
     builder.addCase(updateAccountBalance, (immerState, { payload }) => {
-      assetsAdapter.upsertMany(
+      assetsAdapter.addMany(
         immerState,
         payload.balances.map((b) => b.assetAmount.asset),
       )
