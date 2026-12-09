@@ -1131,6 +1131,7 @@
         "SUPPORT_SWAP_QUOTE_REFRESH": "Enable automatic swap quote updates",
         "SUPPORT_CUSTOM_NETWORKS": "Show custom network page on settings panel",
         "SUPPORT_CUSTOM_RPCS": "Enable adding custom RPCs",
+        "SUPPORT_FULL_TAB": "Show the full-tab view",
         "SUPPORT_CUSTOM_AUTOLOCK": "Enable custom auto-lock timer"
       }
     }
@@ -1141,7 +1142,8 @@
     "portfolio": "Portfolio",
     "swap": "Swap",
     "earn": "Earn",
-    "settings": "Settings"
+    "settings": "Settings",
+    "expand": "Expand"
   },
   "addressBook": {
     "selectAddress": "Select address",
@@ -1178,5 +1180,23 @@
     "ownershipWarning": "On other networks the same address can belong to someone else, for example a contract deployed by another party; only add if you're sure the same owner controls it",
     "settingsTitle": "Address book",
     "addButtonSettings": "Add address"
+  },
+  "fullTab": {
+    "nav": {
+      "manageAccounts": "Manage"
+    },
+    "table": {
+      "value": "Value"
+    },
+    "account": {
+      "network": "Network"
+    },
+    "unverified": {
+      "title": "Unverified assets on {{network}}"
+    },
+    "networkFilter": {
+      "summary_one": "{{network}} and 1 more",
+      "summary_other": "{{network}} and {{count}} more"
+    }
   }
 }
