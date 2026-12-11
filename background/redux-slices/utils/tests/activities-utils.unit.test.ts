@@ -10,7 +10,13 @@ import type {
   EnrichedEVMTransaction,
 } from "../../../services/enrichment"
 import { encodeExecTransaction } from "../../../services/enrichment/safe"
-import { getActivity, getActivityDetails } from "../activities-utils"
+import { ERC20_TRANSFER_TOPIC } from "../../../lib/erc20-transfer-logs"
+import {
+  ACTIVITY_VERSION,
+  buildStoredActivities,
+  getActivity,
+  getActivityDetails,
+} from "../activities-utils"
 
 const EXECUTOR = "0x2222222222222222222222222222222222222222"
 const SAFE = utils.getAddress("0x1111111111111111111111111111111111111111")
@@ -200,5 +206,119 @@ describe("getActivity", () => {
     )
 
     expect(balanceChanges.transfers).toEqual([])
+  })
+})
+
+describe("buildStoredActivities", () => {
+  const TOKEN = "0x5555555555555555555555555555555555555555"
+  const pad = (address: string) => utils.hexZeroPad(address, 32)
+  const transferLog = (from: string, to: string, amount: number) => ({
+    contractAddress: TOKEN,
+    data: utils.hexZeroPad(utils.hexlify(amount), 32),
+    topics: [ERC20_TRANSFER_TOPIC, pad(from), pad(to)],
+  })
+
+  const mined = (overrides: Record<string, unknown> = {}) =>
+    ({
+      ...createAnyEVMTransaction({
+        network: ETHEREUM,
+        from: EXECUTOR,
+        to: TOKEN,
+        input: "0x12345678",
+        blockHeight: 100,
+      }),
+      status: 1,
+      gasUsed: 21000n,
+      transactionIndex: 7,
+      logs: [
+        transferLog(EXECUTOR, RECIPIENT, 5),
+        transferLog(RECIPIENT, EXECUTOR, 2),
+      ],
+      ...overrides,
+    }) as unknown as EnrichedEVMTransaction
+
+  it("stores each account's transfers in log order, at the transaction's position", () => {
+    const [activity] = buildStoredActivities(mined(), [RECIPIENT], () => true)
+
+    expect(activity).toEqual(
+      expect.objectContaining({
+        address: RECIPIENT,
+        chainID: ETHEREUM.chainID,
+        position: [100, 7],
+        version: 0,
+      }),
+    )
+    expect(activity.needsTransactionIndex).toBeUndefined()
+    expect(activity.subannotations).toEqual([
+      expect.objectContaining({
+        account: RECIPIENT,
+        direction: "in",
+        amount: 5n,
+        counterparty: EXECUTOR,
+      }),
+      expect.objectContaining({
+        account: RECIPIENT,
+        direction: "out",
+        amount: 2n,
+        counterparty: EXECUTOR,
+      }),
+    ])
+  })
+
+  it("marks a position whose transaction index isn't known yet", () => {
+    const [activity] = buildStoredActivities(
+      mined({ transactionIndex: undefined }),
+      [RECIPIENT],
+      () => true,
+    )
+
+    expect(activity.position).toEqual([100, -1])
+    expect(activity.needsTransactionIndex).toEqual(1)
+  })
+
+  it("includes the transfers of a Safe the transaction executed", () => {
+    const [activity] = buildStoredActivities(
+      mined({
+        to: SAFE,
+        input: execTransaction,
+        logs: [transferLog(SAFE, RECIPIENT, 3)],
+      }),
+      [EXECUTOR],
+      () => true,
+    )
+
+    expect(activity.subannotations).toEqual([
+      expect.objectContaining({
+        account: SAFE.toLowerCase(),
+        direction: "out",
+        counterparty: RECIPIENT,
+      }),
+    ])
+  })
+
+  it("marks an enriched transaction's activity current", () => {
+    const [activity] = buildStoredActivities(
+      mined({ annotation: transaction("0x12345678").annotation }),
+      [RECIPIENT],
+      () => true,
+    )
+
+    expect(activity.version).toEqual(ACTIVITY_VERSION)
+  })
+
+  it("leaves out untrusted tokens' transfers", () => {
+    const [activity] = buildStoredActivities(mined(), [RECIPIENT], () => false)
+
+    expect(activity.subannotations).toEqual([])
+  })
+
+  it("stores nothing for a transaction that isn't mined", () => {
+    expect(
+      buildStoredActivities(
+        mined({ blockHeight: null }),
+        [RECIPIENT],
+        () => true,
+      ),
+    ).toEqual([])
   })
 })

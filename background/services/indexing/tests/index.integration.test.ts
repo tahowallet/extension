@@ -1,3 +1,4 @@
+import { utils } from "ethers"
 import {
   mock,
   type Mock,
@@ -20,11 +21,14 @@ mock.module("@ethersproject/web", () => {
 import IndexingService from ".."
 import type { AccountBalance } from "../../../accounts"
 import type { AssetTransfer } from "../../../assets"
+import type { AnyEVMTransaction } from "../../../networks"
+import { ERC20_TRANSFER_TOPIC } from "../../../lib/erc20-transfer-logs"
 import { ETHEREUM, OPTIMISM, USD } from "../../../constants"
 import logger from "../../../lib/logger"
 import * as priceOracle from "../../../lib/priceOracle"
 import {
   createAddressOnNetwork,
+  createAnyEVMTransaction,
   createChainService,
   createIndexingService,
   createPreferenceService,
@@ -498,6 +502,60 @@ describe("IndexingService", () => {
 
       expect(tokenBalanceSpy).toHaveBeenCalledTimes(1)
       expect(tokenBalanceSpy).toHaveBeenCalledWith(account, [tracked])
+    })
+
+    it("stores a mined transaction's activity for accounts in its trusted transfers", async () => {
+      const sender = createAddressOnNetwork({ network: ETHEREUM })
+      const receiver = createAddressOnNetwork({ network: ETHEREUM })
+      const spammed = createAddressOnNetwork({ network: ETHEREUM })
+      const trusted = createSmartContractAsset()
+      const untrusted = createSmartContractAsset()
+      const pad = (address: string) => utils.hexZeroPad(address, 32)
+      const transferLog = (token: string, to: string) => ({
+        contractAddress: token,
+        data: utils.hexZeroPad("0x07", 32),
+        topics: [ERC20_TRANSFER_TOPIC, pad(sender.address), pad(to)],
+      })
+      const transaction = {
+        ...createAnyEVMTransaction({
+          network: ETHEREUM,
+          from: sender.address,
+          to: trusted.contractAddress,
+          blockHeight: 100,
+        }),
+        status: 1,
+        gasUsed: 21000n,
+        logs: [
+          transferLog(trusted.contractAddress, receiver.address),
+          transferLog(untrusted.contractAddress, spammed.address),
+        ],
+      } as AnyEVMTransaction
+
+      jest.spyOn(indexingService, "assetsReady").mockResolvedValue(undefined)
+      jest
+        .spyOn(indexingService, "trustsToken")
+        .mockImplementation(
+          (_, contractAddress) => contractAddress === trusted.contractAddress,
+        )
+      jest
+        .spyOn(chainService, "getAccountsToTrack")
+        .mockResolvedValue([sender, receiver, spammed])
+
+      await chainService.emitter.emit("transaction", {
+        transaction,
+        forAccounts: [],
+      })
+
+      const indexingDb = await getIndexingDB({ indexedDB })
+      const storedFor = ({ address }: typeof sender) =>
+        indexingDb.getStoredActivity(
+          address.toLowerCase(),
+          ETHEREUM.chainID,
+          transaction.hash,
+        )
+      expect(await storedFor(sender)).toBeDefined()
+      expect(await storedFor(receiver)).toBeDefined()
+      expect(await storedFor(spammed)).toBeUndefined()
     })
 
     it("looks up transfers in only for trusted tokens", async () => {

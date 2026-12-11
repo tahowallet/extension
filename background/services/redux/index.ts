@@ -169,6 +169,7 @@ import {
 import { selectActivitesHashesForEnrichment } from "../../redux-slices/selectors"
 import { getActivityDetails } from "../../redux-slices/utils/activities-utils"
 import { getRelevantTransactionAddresses } from "../enrichment/utils"
+import type { EnrichedEVMTransaction } from "../enrichment/types"
 import { AccountSignerWithId } from "../../signing"
 import {
   AnyAssetMetadata,
@@ -623,6 +624,7 @@ export default class ReduxService extends BaseService<never> {
     }
 
     this.store.dispatch(removeActivities(address))
+    await this.indexingService.removeActivitiesFor(address)
 
     // remove NFTs
     this.store.dispatch(deleteNFTsForAddress(address))
@@ -726,16 +728,26 @@ export default class ReduxService extends BaseService<never> {
       const enrichedTransaction =
         await this.enrichmentService.enrichTransaction(transaction, 2)
 
-      this.store.dispatch(
-        addActivity({
-          transaction: enrichedTransaction,
-          forAccounts: getRelevantTransactionAddresses(
-            enrichedTransaction,
-            accountsToTrack,
-          ),
-        }),
-      )
+      this.recordEnrichedActivity({
+        transaction: enrichedTransaction,
+        forAccounts: getRelevantTransactionAddresses(
+          enrichedTransaction,
+          accountsToTrack,
+        ),
+      })
     })
+  }
+
+  /** Shows an enriched transaction's activity and stores it. */
+  private recordEnrichedActivity(transactionData: {
+    transaction: EnrichedEVMTransaction
+    forAccounts: string[]
+  }): void {
+    this.store.dispatch(addActivity(transactionData))
+    void this.indexingService.saveActivities(
+      transactionData.transaction,
+      transactionData.forAccounts,
+    )
   }
 
   async connectChainService(): Promise<void> {
@@ -1105,7 +1117,7 @@ export default class ReduxService extends BaseService<never> {
         this.indexingService.notifyEnrichedTransaction(
           transactionData.transaction,
         )
-        this.store.dispatch(addActivity(transactionData))
+        this.recordEnrichedActivity(transactionData)
       },
     )
   }

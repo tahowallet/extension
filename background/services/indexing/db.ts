@@ -11,7 +11,8 @@ import {
   SmartContractFungibleAsset,
   TokenListCitation,
 } from "../../assets"
-import type { DeepWriteable } from "../../types"
+import type { DeepWriteable, HexString } from "../../types"
+import type { StoredActivity } from "../../redux-slices/utils/activities-utils"
 import { fixPolygonWETHIssue, polygonTokenListURL } from "./token-list-edit"
 import { normalizeEVMAddress } from "../../lib/utils"
 import { deleteInBatches } from "../../lib/dexie-batches"
@@ -149,6 +150,15 @@ export class IndexingDatabase extends Dexie {
     [string, string]
   >
 
+  /**
+   * Each tracked account's activity in mined transactions, keyed by address,
+   * chain ID and transaction hash.
+   */
+  private activities!: Dexie.Table<
+    StoredActivity,
+    [HexString, string, HexString]
+  >
+
   constructor(options?: DexieOptions) {
     super("tally/indexing", options)
     this.version(1).stores({
@@ -257,6 +267,76 @@ export class IndexingDatabase extends Dexie {
           delete customAsset.metadata?.discoveryTxHash
         }),
     )
+
+    this.version(7).stores({
+      activities:
+        "&[address+chainID+hash],[address+chainID+position+hash],[chainID+hash],address,needsTransactionIndex",
+    })
+  }
+
+  /**
+   * Stores activities without losing an enrichment or a known position to a
+   * write that lacks them.
+   */
+  async putActivities(activities: StoredActivity[]): Promise<void> {
+    if (activities.length === 0) {
+      return
+    }
+    await this.transaction("rw", this.activities, async () => {
+      const existing = await this.activities.bulkGet(
+        activities.map(({ address, chainID, hash }) => [
+          address,
+          chainID,
+          hash,
+        ]),
+      )
+      await this.activities.bulkPut(
+        activities.map((activity, i) => {
+          const stored = existing[i]
+          if (stored === undefined) {
+            return activity
+          }
+          const keepsPosition =
+            activity.needsTransactionIndex === 1 &&
+            stored.needsTransactionIndex === undefined &&
+            stored.position[0] === activity.position[0]
+          const merged =
+            stored.version > activity.version
+              ? {
+                  ...activity,
+                  version: stored.version,
+                  activity: {
+                    ...stored.activity,
+                    status: activity.activity.status,
+                    blockHeight: activity.activity.blockHeight,
+                    blockHash: activity.activity.blockHash,
+                  },
+                  subannotations:
+                    activity.subannotations.length > 0
+                      ? activity.subannotations
+                      : stored.subannotations,
+                }
+              : activity
+          if (!keepsPosition) {
+            return merged
+          }
+          const { needsTransactionIndex: _, ...positioned } = merged
+          return { ...positioned, position: stored.position }
+        }),
+      )
+    })
+  }
+
+  async getStoredActivity(
+    address: HexString,
+    chainID: string,
+    hash: HexString,
+  ): Promise<StoredActivity | undefined> {
+    return this.activities.get([address, chainID, hash])
+  }
+
+  async deleteActivitiesFor(address: HexString): Promise<void> {
+    await this.activities.where("address").equals(address).delete()
   }
 
   async savePriceMeasurement(

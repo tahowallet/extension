@@ -279,6 +279,8 @@ export type EVMLog = {
  * as the block hash and block height at which the transaction was included.
  */
 export type ConfirmedEVMTransaction = EVMTransaction & {
+  /** The transaction's position in its block; absent from older records. */
+  transactionIndex?: number
   gasUsed: bigint
   status: number
   blockHash: string

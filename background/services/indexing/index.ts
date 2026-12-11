@@ -3,6 +3,7 @@ import type { HexString } from "../../types"
 import { AnyEVMTransaction, EVMNetwork, sameNetwork } from "../../networks"
 import { transactionParticipants } from "../../lib/erc20"
 import type { Transaction } from "../chain/db"
+import { buildStoredActivities } from "../../redux-slices/utils/activities-utils"
 import type { AccountBalance, AddressOnNetwork } from "../../accounts"
 import {
   AnyAsset,
@@ -267,6 +268,15 @@ export default class IndexingService extends BaseService<Events> {
         })
       },
     )
+    this.chainService.emitter.on("transaction", async ({ transaction }) => {
+      if (transaction.blockHeight === null) {
+        return
+      }
+      await this.assetsReady()
+      await this.saveActivities(transaction, [
+        ...this.trustedTransactionParticipants(transaction),
+      ])
+    })
   }
 
   override async internalStartService(): Promise<void> {
@@ -493,6 +503,39 @@ export default class IndexingService extends BaseService<Events> {
     return transactionParticipants(transaction, ({ contractAddress }) =>
       this.trustsToken(transaction.network, contractAddress),
     )
+  }
+
+  /**
+   * Stores a mined transaction's activity for whichever of the addresses are
+   * tracked on its network. Failures are logged.
+   */
+  async saveActivities(
+    transaction: AnyEVMTransaction,
+    addresses: string[],
+  ): Promise<void> {
+    try {
+      await this.assetsReady()
+      const wanted = new Set(addresses.map(normalizeEVMAddress))
+      const accounts = (await this.chainService.getAccountsToTrack())
+        .filter(
+          ({ address, network }) =>
+            network.chainID === transaction.network.chainID &&
+            wanted.has(normalizeEVMAddress(address)),
+        )
+        .map(({ address }) => normalizeEVMAddress(address))
+      await this.db.putActivities(
+        buildStoredActivities(transaction, accounts, ({ contractAddress }) =>
+          this.trustsToken(transaction.network, contractAddress),
+        ),
+      )
+    } catch (error) {
+      logger.error(`Couldn't store activity for ${transaction.hash}`, error)
+    }
+  }
+
+  /** Deletes an account's stored activity. */
+  async removeActivitiesFor(address: HexString): Promise<void> {
+    await this.db.deleteActivitiesFor(normalizeEVMAddress(address))
   }
 
   /* *****************

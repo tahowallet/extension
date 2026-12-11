@@ -20,6 +20,8 @@ import {
 import { getExecutedSafeAddress } from "../../services/enrichment/safe"
 import type { HexString } from "../../types"
 import type { FixedPointNumber } from "../../lib/fixed-point"
+import { ERC20TransferLog, parseLogsForERC20Transfers } from "../../lib/erc20"
+import { parseLogsForWrappedDepositsAndWithdrawals } from "../../lib/wrappedAsset"
 
 enum TxStatus {
   FAIL = 0,
@@ -290,6 +292,122 @@ export const getActivity = (
   }
 
   return activity
+}
+
+/** Bump to enrich stored activities again when they're next shown. */
+export const ACTIVITY_VERSION = 1
+
+/**
+ * A token transfer in an activity's transaction. The token's details are
+ * looked up when shown.
+ */
+export type ActivitySubannotation = {
+  type: "asset-transfer"
+  /**
+   * Whose balance the transfer changes: the activity's account, or a Safe the
+   * transaction executed.
+   */
+  account: HexString
+  direction: "in" | "out"
+  contractAddress: HexString
+  amount: bigint
+  counterparty: HexString
+}
+
+/** An account's activity in one mined transaction, as stored. */
+export type StoredActivity = {
+  /** Normalized. */
+  address: HexString
+  chainID: string
+  hash: HexString
+  /**
+   * The block and the transaction's index in it. The index is -1 until it's
+   * looked up.
+   */
+  position: [number, number]
+  /** Set while the transaction's index in its block is still to be found. */
+  needsTransactionIndex?: 1
+  /** `ACTIVITY_VERSION` once enriched, 0 before. */
+  version: number
+  activity: Activity
+  subannotations: ActivitySubannotation[]
+}
+
+/**
+ * Builds a mined transaction's activity for each of the given accounts,
+ * keeping the token transfers `includeTransfer` accepts.
+ */
+export function buildStoredActivities(
+  transaction: Transaction | EnrichedEVMTransaction,
+  accounts: HexString[],
+  includeTransfer: (transfer: ERC20TransferLog) => boolean,
+): StoredActivity[] {
+  const { blockHeight, hash, network } = transaction
+  if (blockHeight === null) {
+    return []
+  }
+
+  const logs = "logs" in transaction ? (transaction.logs ?? []) : []
+  // One log at a time, to keep transfers in log order.
+  const transfers = logs
+    .flatMap((log) => [
+      ...parseLogsForERC20Transfers([log]),
+      ...parseLogsForWrappedDepositsAndWithdrawals([log]),
+    ])
+    .filter(includeTransfer)
+  const safeAddress = getExecutedSafeAddress(transaction)
+  const enriched =
+    isEnrichedTransaction(transaction) && transaction.annotation !== undefined
+  const transactionIndex =
+    "transactionIndex" in transaction ? transaction.transactionIndex : undefined
+
+  return accounts.map((account) => {
+    const address = normalizeEVMAddress(account)
+    const owners = [
+      ...new Set([
+        address,
+        ...(safeAddress === undefined
+          ? []
+          : [normalizeEVMAddress(safeAddress)]),
+      ]),
+    ]
+
+    const subannotations = transfers.flatMap(
+      ({ contractAddress, amount, senderAddress, recipientAddress }) =>
+        owners.flatMap((owner) => {
+          const transfer = (
+            direction: "in" | "out",
+            counterparty: HexString,
+          ): ActivitySubannotation => ({
+            type: "asset-transfer",
+            account: owner,
+            direction,
+            contractAddress: normalizeEVMAddress(contractAddress),
+            amount,
+            counterparty: normalizeEVMAddress(counterparty),
+          })
+          return [
+            ...(sameEVMAddress(senderAddress, owner)
+              ? [transfer("out", recipientAddress)]
+              : []),
+            ...(sameEVMAddress(recipientAddress, owner)
+              ? [transfer("in", senderAddress)]
+              : []),
+          ]
+        }),
+    )
+
+    return {
+      address,
+      chainID: network.chainID,
+      hash,
+      position: [blockHeight, transactionIndex ?? -1],
+      ...(transactionIndex === undefined && { needsTransactionIndex: 1 }),
+      version: enriched ? ACTIVITY_VERSION : 0,
+      activity: getActivity(transaction, address),
+      subannotations,
+    }
+  })
 }
 
 export const sortActivities = (a: Activity, b: Activity): number => {
