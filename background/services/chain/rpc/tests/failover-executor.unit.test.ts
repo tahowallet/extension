@@ -182,6 +182,33 @@ describe("FailoverExecutor", () => {
     expect(calls(sends[0])).toBe(1)
   })
 
+  it("sends a cooling only endpoint one request at a time", async () => {
+    const { send, endpoints, sends } = setup(1, 1)
+    endpoints[0].recordFailure()
+    let answer: (value: string) => void = () => {}
+    sends[0].returns(
+      new Promise((resolve) => {
+        answer = resolve
+      }),
+    )
+
+    const first = send()
+    await expect(send()).rejects.toBeInstanceOf(NoEndpointAvailableError)
+    answer("endpoint 0")
+    await expect(first).resolves.toMatchObject({ result: "endpoint 0" })
+    expect(calls(sends[0])).toBe(1)
+  })
+
+  it("ends a cooldown when a request to the cooling only endpoint succeeds", async () => {
+    const { send, endpoints } = setup(1, 1)
+    endpoints[0].recordFailure()
+    expect(endpoints[0].status).toBe("CoolingDown")
+
+    await send()
+
+    expect(endpoints[0].status).toBe("Ready")
+  })
+
   it("reports an outage when a pool's only endpoint fails while cooling down", async () => {
     const { send, endpoints, sends, events } = setup(1, 1)
     endpoints[0].recordFailure()

@@ -513,8 +513,16 @@ describe("endpointMachine", () => {
       expect(endpoint.state()).toBe("Probing")
     })
 
+    it("recovers when a request still sent to it succeeds", () => {
+      const endpoint = harness()
+      endpoint.coolDown()
+
+      endpoint.send({ type: "REQUEST_SUCCEEDED" })
+
+      expect(endpoint.state()).toBe("Ready")
+    })
+
     it.each<EndpointEvent["type"]>([
-      "REQUEST_SUCCEEDED",
       "SOCKET_OPENED",
       "SOCKET_CLOSED",
       "FIRST_USE",
