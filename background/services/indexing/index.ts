@@ -1,7 +1,7 @@
 import logger from "../../lib/logger"
 import type { HexString } from "../../types"
 import { AnyEVMTransaction, EVMNetwork, sameNetwork } from "../../networks"
-import { transactionParticipants } from "../../lib/erc20"
+import { mentionsAddress, transactionParticipants } from "../../lib/erc20"
 import type { Transaction } from "../chain/db"
 import { buildStoredActivities } from "../../redux-slices/utils/activities-utils"
 import type { AccountBalance, AddressOnNetwork } from "../../accounts"
@@ -74,6 +74,18 @@ const BALANCE_REFRESH_ACTIVE_ACCOUNTS_MINS = 1
  * alarms.
  */
 const BALANCE_REFRESH_ALL_ACCOUNTS_MINS = 60
+
+/** Stored transactions built into activities in one go. */
+const ACTIVITY_BACKFILL_BATCH = 200
+
+/** How long one run of the activity backfill keeps going. */
+const ACTIVITY_BACKFILL_BUDGET_MS = 5_000
+
+/** Activities checked for a missing transaction index in one run. */
+const TRANSACTION_INDEX_CHECKS = 200
+
+/** Receipts looked up for a transaction index in one run. */
+const TRANSACTION_INDEX_LOOKUPS = 20
 
 interface Events extends ServiceLifecycleEvents {
   accountsWithBalances: {
@@ -209,6 +221,15 @@ export default class IndexingService extends BaseService<Events> {
     private chainService: ChainService,
   ) {
     super({
+      activityBackfill: {
+        schedule: {
+          periodInMinutes: 1,
+        },
+        handler: () => {
+          void this.continueActivityBackfill()
+        },
+        runAtStart: false,
+      },
       balanceActiveAccounts: {
         schedule: {
           periodInMinutes: BALANCE_REFRESH_ACTIVE_ACCOUNTS_MINS,
@@ -283,6 +304,7 @@ export default class IndexingService extends BaseService<Events> {
     await super.internalStartService()
 
     this.connectChainServiceEvents()
+    void this.continueActivityBackfill()
 
     // Kick off token list fetching in the background
     const tokenListLoad = this.fetchAndCacheTokenLists()
@@ -530,6 +552,134 @@ export default class IndexingService extends BaseService<Events> {
       )
     } catch (error) {
       logger.error(`Couldn't store activity for ${transaction.hash}`, error)
+    }
+  }
+
+  #activityBackfill: Promise<void> | undefined
+
+  /**
+   * Builds activities from transactions stored before activities were, then
+   * looks up missing transaction indices. Concurrent calls share a run.
+   */
+  continueActivityBackfill(): Promise<void> {
+    this.#activityBackfill ??= this.runActivityBackfill().finally(() => {
+      this.#activityBackfill = undefined
+    })
+    return this.#activityBackfill
+  }
+
+  private async runActivityBackfill(): Promise<void> {
+    try {
+      await this.assetsReady()
+      let backfill = await this.db.getActivityBackfill()
+      if (backfill.done) {
+        await this.lookUpTransactionIndexes()
+        return
+      }
+
+      const accounts = await this.chainService.getAccountsToTrack()
+      const deadline = Date.now() + ACTIVITY_BACKFILL_BUDGET_MS
+      while (!backfill.done && Date.now() < deadline) {
+        // oxlint-disable-next-line no-await-in-loop
+        const transactions = await this.chainService.getTransactionsAfter(
+          backfill.after,
+          ACTIVITY_BACKFILL_BATCH,
+        )
+        // oxlint-disable-next-line no-await-in-loop
+        await this.db.putActivities(
+          transactions.flatMap((transaction) => {
+            const mentioned = accounts.filter(
+              ({ address, network }) =>
+                network.chainID === transaction.network.chainID &&
+                mentionsAddress(transaction, address),
+            )
+            if (mentioned.length === 0) {
+              return []
+            }
+            const participants =
+              this.trustedTransactionParticipants(transaction)
+            return buildStoredActivities(
+              transaction,
+              mentioned
+                .filter(({ address }) =>
+                  participants.has(normalizeEVMAddress(address)),
+                )
+                .map(({ address }) => address),
+              ({ contractAddress }) =>
+                this.trustsToken(transaction.network, contractAddress),
+            )
+          }),
+        )
+        const last = transactions.at(-1)
+        backfill = {
+          id: "transactions",
+          after:
+            last === undefined
+              ? backfill.after
+              : [last.hash, last.network.name],
+          done: transactions.length < ACTIVITY_BACKFILL_BATCH,
+        }
+        // oxlint-disable-next-line no-await-in-loop
+        await this.db.putActivityBackfill(backfill)
+      }
+    } catch (error) {
+      logger.error("Couldn't build activities from stored transactions", error)
+    }
+  }
+
+  /**
+   * Looks up transaction indices only where they break a tie between an
+   * account's activities in the same block.
+   */
+  private async lookUpTransactionIndexes(): Promise<void> {
+    const activities = await this.db.getActivitiesNeedingTransactionIndex(
+      TRANSACTION_INDEX_CHECKS,
+    )
+    const networks = this.chainService.getSupportedNetworks()
+    let lookups = 0
+    // One at a time, to keep to a trickle of receipt lookups.
+    for (const activity of activities) {
+      const network = networks.find(
+        ({ chainID }) => chainID === activity.chainID,
+      )
+      if (network === undefined) {
+        continue
+      }
+      // oxlint-disable-next-line no-await-in-loop
+      if (!(await this.db.sharesBlock(activity))) {
+        // oxlint-disable-next-line no-await-in-loop
+        await this.db.setTransactionIndex(
+          activity.chainID,
+          activity.hash,
+          undefined,
+        )
+        continue
+      }
+      if (
+        lookups >= TRANSACTION_INDEX_LOOKUPS ||
+        !this.chainService.canLookUpReceipts(network)
+      ) {
+        continue
+      }
+      lookups += 1
+      try {
+        // oxlint-disable-next-line no-await-in-loop
+        const transactionIndex = await this.chainService.lookUpTransactionIndex(
+          network,
+          activity.hash,
+        )
+        // oxlint-disable-next-line no-await-in-loop
+        await this.db.setTransactionIndex(
+          activity.chainID,
+          activity.hash,
+          transactionIndex,
+        )
+      } catch (error) {
+        logger.warn(
+          `Couldn't look up the receipt of ${activity.hash} on chain ${network.chainID}`,
+          error,
+        )
+      }
     }
   }
 

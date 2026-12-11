@@ -978,6 +978,30 @@ export class ChainDatabase extends Dexie {
     return this.chainTransactions.toArray()
   }
 
+  /** Stored transactions in key order, starting after the given key. */
+  async getTransactionsAfter(
+    after: [string, string] | undefined,
+    limit: number,
+  ): Promise<Transaction[]> {
+    const transactions =
+      after === undefined
+        ? this.chainTransactions.toCollection()
+        : this.chainTransactions.where(":id").above(after)
+    return transactions.limit(limit).toArray()
+  }
+
+  /** Records a stored transaction's index in its block. */
+  async setTransactionIndex(
+    network: Network,
+    hash: string,
+    transactionIndex: number,
+  ): Promise<void> {
+    await this.chainTransactions
+      .where("[hash+network.name]")
+      .equals([hash, network.name])
+      .modify({ transactionIndex })
+  }
+
   async getTransactionsForNetworkQuery(
     network: Network,
   ): Promise<Collection<Transaction, [string, string]>> {

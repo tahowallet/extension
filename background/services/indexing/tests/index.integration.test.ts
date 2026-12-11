@@ -504,6 +504,117 @@ describe("IndexingService", () => {
       expect(tokenBalanceSpy).toHaveBeenCalledWith(account, [tracked])
     })
 
+    describe("continueActivityBackfill", () => {
+      const ACCOUNT = "0x1111111111111111111111111111111111111111"
+      const OTHER = "0x2222222222222222222222222222222222222222"
+      const TRUSTED = "0x3333333333333333333333333333333333333333"
+      const UNTRUSTED = "0x4444444444444444444444444444444444444444"
+      const pad = (address: string) => utils.hexZeroPad(address, 32)
+
+      const minedFrom = (from: string, blockHeight: number) =>
+        ({
+          ...createAnyEVMTransaction({
+            network: ETHEREUM,
+            from,
+            to: OTHER,
+            blockHeight,
+          }),
+          status: 1,
+          gasUsed: 21000n,
+          logs: [],
+        }) as AnyEVMTransaction
+
+      const setUp = async () => {
+        jest.spyOn(indexingService, "assetsReady").mockResolvedValue(undefined)
+        jest
+          .spyOn(indexingService, "trustsToken")
+          .mockImplementation(
+            (_, contractAddress) => contractAddress === TRUSTED,
+          )
+        jest
+          .spyOn(chainService, "getAccountsToTrack")
+          .mockResolvedValue([{ address: ACCOUNT, network: ETHEREUM }])
+        jest
+          .spyOn(chainService, "getSupportedNetworks")
+          .mockReturnValue([ETHEREUM])
+        const chainDb = (chainService as unknown as { db: ChainDatabase }).db
+        const indexingDb = await getIndexingDB({ indexedDB })
+        return {
+          chainDb,
+          stored: (hash: string) =>
+            indexingDb.getStoredActivity(ACCOUNT, ETHEREUM.chainID, hash),
+          indexingDb,
+        }
+      }
+
+      it("builds activities from transactions stored before them", async () => {
+        const { chainDb, indexingDb, stored } = await setUp()
+        const mine = minedFrom(ACCOUNT, 10)
+        await chainDb.addOrUpdateTransaction(mine, "local")
+        await chainDb.addOrUpdateTransaction(minedFrom(OTHER, 11), "local")
+
+        await indexingService.continueActivityBackfill()
+
+        expect(await stored(mine.hash)).toEqual(
+          expect.objectContaining({ position: [10, -1], version: 0 }),
+        )
+        expect((await indexingDb.getActivityBackfill()).done).toBe(true)
+      })
+
+      it("builds activity from token transfers only for trusted tokens", async () => {
+        const { chainDb, stored } = await setUp()
+        const receiving = (token: string, blockHeight: number) =>
+          ({
+            ...minedFrom(OTHER, blockHeight),
+            to: token,
+            logs: [
+              {
+                contractAddress: token,
+                data: pad("0x07"),
+                topics: [ERC20_TRANSFER_TOPIC, pad(OTHER), pad(ACCOUNT)],
+              },
+            ],
+          }) as AnyEVMTransaction
+        const trusted = receiving(TRUSTED, 10)
+        const untrusted = receiving(UNTRUSTED, 11)
+        await chainDb.addOrUpdateTransaction(trusted, "local")
+        await chainDb.addOrUpdateTransaction(untrusted, "local")
+
+        await indexingService.continueActivityBackfill()
+
+        expect(await stored(trusted.hash)).toBeDefined()
+        expect(await stored(untrusted.hash)).toBeUndefined()
+      })
+
+      it("looks up transaction indices only for activities sharing a block", async () => {
+        const { chainDb, indexingDb, stored } = await setUp()
+        const alone = minedFrom(ACCOUNT, 10)
+        const first = minedFrom(ACCOUNT, 20)
+        const second = minedFrom(ACCOUNT, 20)
+        await Promise.all(
+          [alone, first, second].map((tx) =>
+            chainDb.addOrUpdateTransaction(tx, "local"),
+          ),
+        )
+        await indexingService.continueActivityBackfill()
+
+        jest.spyOn(chainService, "canLookUpReceipts").mockReturnValue(true)
+        const lookUp = jest
+          .spyOn(chainService, "lookUpTransactionIndex")
+          .mockImplementation(async (_, hash) => (hash === first.hash ? 1 : 2))
+
+        await indexingService.continueActivityBackfill()
+
+        expect((await stored(alone.hash))?.position).toEqual([10, -1])
+        expect((await stored(first.hash))?.position).toEqual([20, 1])
+        expect((await stored(second.hash))?.position).toEqual([20, 2])
+        expect(lookUp).toHaveBeenCalledTimes(2)
+        expect(
+          await indexingDb.getActivitiesNeedingTransactionIndex(10),
+        ).toEqual([])
+      })
+    })
+
     it("stores a mined transaction's activity for accounts in its trusted transfers", async () => {
       const sender = createAddressOnNetwork({ network: ETHEREUM })
       const receiver = createAddressOnNetwork({ network: ETHEREUM })

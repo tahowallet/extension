@@ -123,6 +123,14 @@ function numberArrayCompare(arr1: number[], arr2: number[]) {
   return 0
 }
 
+/** How far activities have been built from transactions stored before them. */
+export type ActivityBackfill = {
+  id: "transactions"
+  /** The key of the last stored transaction built from. */
+  after?: [string, string]
+  done: boolean
+}
+
 export class IndexingDatabase extends Dexie {
   private prices!: Dexie.Table<PriceMeasurement, number>
 
@@ -158,6 +166,8 @@ export class IndexingDatabase extends Dexie {
     StoredActivity,
     [HexString, string, HexString]
   >
+
+  private activityBackfill!: Dexie.Table<ActivityBackfill, string>
 
   constructor(options?: DexieOptions) {
     super("tally/indexing", options)
@@ -271,6 +281,7 @@ export class IndexingDatabase extends Dexie {
     this.version(7).stores({
       activities:
         "&[address+chainID+hash],[address+chainID+position+hash],[chainID+hash],address,needsTransactionIndex",
+      activityBackfill: "&id",
     })
   }
 
@@ -337,6 +348,67 @@ export class IndexingDatabase extends Dexie {
 
   async deleteActivitiesFor(address: HexString): Promise<void> {
     await this.activities.where("address").equals(address).delete()
+  }
+
+  async getActivityBackfill(): Promise<ActivityBackfill> {
+    return (
+      (await this.activityBackfill.get("transactions")) ?? {
+        id: "transactions",
+        done: false,
+      }
+    )
+  }
+
+  async putActivityBackfill(backfill: ActivityBackfill): Promise<void> {
+    await this.activityBackfill.put(backfill)
+  }
+
+  async getActivitiesNeedingTransactionIndex(
+    limit: number,
+  ): Promise<StoredActivity[]> {
+    return this.activities
+      .where("needsTransactionIndex")
+      .equals(1)
+      .limit(limit)
+      .toArray()
+  }
+
+  /** Whether the account has another activity in the same block. */
+  async sharesBlock({
+    address,
+    chainID,
+    position: [block],
+  }: StoredActivity): Promise<boolean> {
+    const inBlock = await this.activities
+      .where("[address+chainID+position+hash]")
+      .between(
+        [address, chainID, [block, Dexie.minKey], Dexie.minKey],
+        [address, chainID, [block, Dexie.maxKey], Dexie.maxKey],
+      )
+      .count()
+    return inBlock > 1
+  }
+
+  /**
+   * Records a transaction's index in its block on its activities, or without
+   * one, stops looking for it.
+   */
+  async setTransactionIndex(
+    chainID: string,
+    hash: HexString,
+    transactionIndex: number | undefined,
+  ): Promise<void> {
+    await this.activities
+      .where("[chainID+hash]")
+      .equals([chainID, hash])
+      .modify((activity) => {
+        if (transactionIndex !== undefined) {
+          // oxlint-disable-next-line no-param-reassign
+          activity.position = [activity.position[0], transactionIndex]
+        }
+        // oxlint-disable-next-line no-param-reassign
+        delete activity.needsTransactionIndex
+      })
   }
 
   async savePriceMeasurement(

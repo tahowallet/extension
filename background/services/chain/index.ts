@@ -897,6 +897,40 @@ export default class ChainService extends BaseService<Events> {
    * A transaction from the local database if it's there, and otherwise from
    * the chain, saved and followed until it confirms.
    */
+  /** Stored transactions in key order, starting after the given key. */
+  async getTransactionsAfter(
+    after: [string, string] | undefined,
+    limit: number,
+  ): Promise<Transaction[]> {
+    return this.db.getTransactionsAfter(after, limit)
+  }
+
+  /** Whether a receipt on the network can be looked up right now. */
+  canLookUpReceipts(network: EVMNetwork): boolean {
+    return (
+      this.providerForNetwork(network)?.canServeNow(
+        "eth_getTransactionReceipt",
+      ) ?? false
+    )
+  }
+
+  /**
+   * Looks up a transaction's index in its block from its receipt and records
+   * it on the stored transaction. Resolves to undefined without a receipt.
+   */
+  async lookUpTransactionIndex(
+    network: EVMNetwork,
+    hash: HexString,
+  ): Promise<number | undefined> {
+    const receipt =
+      await this.providerForNetworkOrThrow(network).getTransactionReceipt(hash)
+    const transactionIndex = receipt?.transactionIndex
+    if (transactionIndex !== undefined) {
+      await this.db.setTransactionIndex(network, hash, transactionIndex)
+    }
+    return transactionIndex
+  }
+
   async getTransaction(
     network: EVMNetwork,
     txHash: HexString,
