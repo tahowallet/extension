@@ -12,7 +12,10 @@ import {
   TokenListCitation,
 } from "../../assets"
 import type { DeepWriteable, HexString } from "../../types"
-import type { StoredActivity } from "../../redux-slices/utils/activities-utils"
+import type {
+  ActivityCursor,
+  StoredActivity,
+} from "../../redux-slices/utils/activities-utils"
 import { fixPolygonWETHIssue, polygonTokenListURL } from "./token-list-edit"
 import { normalizeEVMAddress } from "../../lib/utils"
 import { deleteInBatches } from "../../lib/dexie-batches"
@@ -122,6 +125,12 @@ function numberArrayCompare(arr1: number[], arr2: number[]) {
   }
   return 0
 }
+
+/**
+ * Sorts after any position. `Dexie.maxKey` is a string, which sorts before
+ * arrays.
+ */
+const AFTER_EVERY_POSITION = [[]]
 
 /** How far activities have been built from transactions stored before them. */
 export type ActivityBackfill = {
@@ -344,6 +353,28 @@ export class IndexingDatabase extends Dexie {
     hash: HexString,
   ): Promise<StoredActivity | undefined> {
     return this.activities.get([address, chainID, hash])
+  }
+
+  /** An account's activities on a chain, newest first, below `before`. */
+  async getActivityPage(
+    address: HexString,
+    chainID: string,
+    before: ActivityCursor | undefined,
+    limit: number,
+  ): Promise<StoredActivity[]> {
+    return this.activities
+      .where("[address+chainID+position+hash]")
+      .between(
+        [address, chainID, Dexie.minKey, Dexie.minKey],
+        before === undefined
+          ? [address, chainID, AFTER_EVERY_POSITION, Dexie.minKey]
+          : [address, chainID, before.position, before.hash],
+        true,
+        false,
+      )
+      .reverse()
+      .limit(limit)
+      .toArray()
   }
 
   async deleteActivitiesFor(address: HexString): Promise<void> {

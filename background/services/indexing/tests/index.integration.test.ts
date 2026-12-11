@@ -22,6 +22,7 @@ import IndexingService from ".."
 import type { AccountBalance } from "../../../accounts"
 import type { AssetTransfer } from "../../../assets"
 import type { AnyEVMTransaction } from "../../../networks"
+import type { StoredActivity } from "../../../redux-slices/utils/activities-utils"
 import { ERC20_TRANSFER_TOPIC } from "../../../lib/erc20-transfer-logs"
 import { ETHEREUM, OPTIMISM, USD } from "../../../constants"
 import logger from "../../../lib/logger"
@@ -613,6 +614,65 @@ describe("IndexingService", () => {
           await indexingDb.getActivitiesNeedingTransactionIndex(10),
         ).toEqual([])
       })
+    })
+
+    it("fills a page past activity the account is in only through untrusted tokens", async () => {
+      const ACCOUNT = "0x1111111111111111111111111111111111111111"
+      const OTHER = "0x2222222222222222222222222222222222222222"
+      const TRUSTED = "0x3333333333333333333333333333333333333333"
+      const UNTRUSTED = "0x4444444444444444444444444444444444444444"
+      jest
+        .spyOn(indexingService, "trustsToken")
+        .mockImplementation((_, contractAddress) => contractAddress === TRUSTED)
+      const row = (index: number, token: string): StoredActivity => ({
+        address: ACCOUNT,
+        chainID: ETHEREUM.chainID,
+        hash: `0x${index.toString(16).padStart(64, "0")}`,
+        position: [1000 - index, 0],
+        version: 1,
+        activity: {
+          recipient: {},
+          sender: {},
+          from: OTHER,
+          to: token,
+          blockHeight: 1000 - index,
+          value: "1",
+          nonce: index,
+          hash: "",
+          blockHash: "0xb",
+          assetSymbol: "ETH",
+        },
+        subannotations: [
+          {
+            type: "asset-transfer",
+            account: ACCOUNT,
+            direction: "in",
+            contractAddress: token,
+            amount: 1n,
+            counterparty: OTHER,
+          },
+        ],
+      })
+      const indexingDb = await getIndexingDB({ indexedDB })
+      await indexingDb.putActivities(
+        Array.from({ length: 40 }, (_, index) =>
+          row(index, index % 2 === 0 ? UNTRUSTED : TRUSTED),
+        ),
+      )
+
+      const page = await indexingService.getActivityPage(
+        ACCOUNT,
+        ETHEREUM,
+        undefined,
+        15,
+      )
+
+      expect(page).toHaveLength(15)
+      expect(
+        page.every(
+          ({ subannotations }) => subannotations[0].contractAddress === TRUSTED,
+        ),
+      ).toBe(true)
     })
 
     it("stores a mined transaction's activity for accounts in its trusted transfers", async () => {

@@ -167,7 +167,17 @@ import {
   removeActivities,
 } from "../../redux-slices/activities"
 import { selectActivitesHashesForEnrichment } from "../../redux-slices/selectors"
-import { getActivityDetails } from "../../redux-slices/utils/activities-utils"
+import {
+  ACTIVITY_PAGE_SIZE,
+  ACTIVITY_VERSION,
+  type Activity,
+  type ActivityCursor,
+  type CachedNameLookup,
+  type StoredActivity,
+  activityFromStored,
+  getActivityDetails,
+  getStoredActivityDetails,
+} from "../../redux-slices/utils/activities-utils"
 import { getRelevantTransactionAddresses } from "../enrichment/utils"
 import type { EnrichedEVMTransaction } from "../enrichment/types"
 import { AccountSignerWithId } from "../../signing"
@@ -1844,17 +1854,97 @@ export default class ReduxService extends BaseService<never> {
   }
 
   async getActivityDetails(txHash: string): Promise<ActivityDetails> {
-    const addressNetwork = this.store.getState().ui.selectedAccount
-    const transaction = await this.chainService.getTransaction(
-      addressNetwork.network,
+    const { address, network } = this.store.getState().ui.selectedAccount
+    const transaction = await this.chainService.getTransaction(network, txHash)
+
+    const stored = await this.indexingService.getStoredActivity(
+      address,
+      network.chainID,
       txHash,
     )
+    const current =
+      stored === undefined
+        ? undefined
+        : await this.withCurrentEnrichment(network, stored)
+    if (current !== undefined && current.version >= ACTIVITY_VERSION) {
+      return getStoredActivityDetails(
+        transaction,
+        current,
+        this.indexingService.getCachedAssets(network),
+        this.cachedNameLookup(network),
+      )
+    }
+
+    // Not mined yet, or couldn't be enriched for storing.
     const enrichedTransaction = await this.enrichmentService.enrichTransaction(
       transaction,
       2,
     )
+    return getActivityDetails(enrichedTransaction, address)
+  }
 
-    return getActivityDetails(enrichedTransaction, addressNetwork.address)
+  /**
+   * A page of an account's activity, newest first, below `before`. Enriches
+   * activities that need it first.
+   */
+  async getActivityPage(
+    { address, network }: AddressOnNetwork,
+    before?: ActivityCursor,
+  ): Promise<Activity[]> {
+    const stored = await this.indexingService.getActivityPage(
+      address,
+      network,
+      before,
+      ACTIVITY_PAGE_SIZE,
+    )
+    const current = await Promise.all(
+      stored.map((activity) => this.withCurrentEnrichment(network, activity)),
+    )
+    const assets = this.indexingService.getCachedAssets(network)
+    const nameFor = this.cachedNameLookup(network)
+    return current.map((activity) =>
+      activityFromStored(activity, assets, nameFor),
+    )
+  }
+
+  /** Enriches and stores an activity again if it's from an older version. */
+  private async withCurrentEnrichment(
+    network: EVMNetwork,
+    activity: StoredActivity,
+  ): Promise<StoredActivity> {
+    if (activity.version >= ACTIVITY_VERSION) {
+      return activity
+    }
+    try {
+      const transaction = await this.chainService.getTransaction(
+        network,
+        activity.hash,
+      )
+      const enriched = await this.enrichmentService.enrichTransaction(
+        transaction,
+        2,
+      )
+      await this.indexingService.saveActivities(enriched, [activity.address])
+      return (
+        (await this.indexingService.getStoredActivity(
+          activity.address,
+          network.chainID,
+          activity.hash,
+        )) ?? activity
+      )
+    } catch (error) {
+      logger.warn(`Couldn't enrich activity ${activity.hash}`, error)
+      return activity
+    }
+  }
+
+  private cachedNameLookup(network: EVMNetwork): CachedNameLookup {
+    return (address) => {
+      const record = this.nameService.cachedNameRecord({ address, network })
+      return record === undefined
+        ? undefined
+        : { name: record.resolved.nameOnNetwork.name, system: record.system }
+    }
   }
 
   async connectAnalyticsService(): Promise<void> {

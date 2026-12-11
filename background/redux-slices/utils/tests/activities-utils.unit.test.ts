@@ -13,9 +13,15 @@ import { encodeExecTransaction } from "../../../services/enrichment/safe"
 import { ERC20_TRANSFER_TOPIC } from "../../../lib/erc20-transfer-logs"
 import {
   ACTIVITY_VERSION,
+  type ActivitySubannotation,
+  type StoredActivity,
+  activityFromStored,
   buildStoredActivities,
   getActivity,
   getActivityDetails,
+  getStoredActivityDetails,
+  isShownActivity,
+  transferFromStored,
 } from "../activities-utils"
 
 const EXECUTOR = "0x2222222222222222222222222222222222222222"
@@ -320,5 +326,114 @@ describe("buildStoredActivities", () => {
         () => true,
       ),
     ).toEqual([])
+  })
+})
+
+describe("reading stored activities", () => {
+  const TOKEN = "0x5555555555555555555555555555555555555555"
+  const token = createSmartContractAsset({
+    symbol: "MYST",
+    decimals: 18,
+    contractAddress: TOKEN,
+    metadata: { verified: true },
+  })
+  const noNames = () => undefined
+
+  const subannotation = (
+    overrides: Partial<ActivitySubannotation> = {},
+  ): ActivitySubannotation => ({
+    type: "asset-transfer",
+    account: RECIPIENT,
+    direction: "in",
+    contractAddress: TOKEN,
+    amount: 2_500_000_000_000_000_000n,
+    counterparty: EXECUTOR,
+    ...overrides,
+  })
+
+  const stored = (overrides: Partial<StoredActivity> = {}): StoredActivity => ({
+    address: RECIPIENT,
+    chainID: ETHEREUM.chainID,
+    hash: "0x1",
+    position: [100, 2],
+    version: ACTIVITY_VERSION,
+    activity: getActivity(transaction("0x12345678"), RECIPIENT),
+    subannotations: [subannotation()],
+    ...overrides,
+  })
+
+  it("shows a token's details as the wallet knows them now", () => {
+    expect(transferFromStored(subannotation(), [token], noNames)).toEqual(
+      expect.objectContaining({
+        assetSymbol: "MYST",
+        localizedDecimalAmount: "2.5",
+        fixedPointAmount: { amount: 2_500_000_000_000_000_000n, decimals: 18 },
+      }),
+    )
+  })
+
+  it("leaves out a token the wallet doesn't know or no longer trusts", () => {
+    expect(transferFromStored(subannotation(), [], noNames)).toBeUndefined()
+    expect(
+      transferFromStored(
+        subannotation(),
+        [{ ...token, metadata: { verified: false } }],
+        noNames,
+      ),
+    ).toBeUndefined()
+  })
+
+  it("hides an activity the account is in only through untrusted tokens", () => {
+    const throughTransfer = stored()
+
+    expect(isShownActivity(throughTransfer, () => true)).toBe(true)
+    expect(isShownActivity(throughTransfer, () => false)).toBe(false)
+    expect(
+      isShownActivity(
+        stored({
+          address: EXECUTOR,
+          activity: getActivity(transaction("0x12345678"), EXECUTOR),
+        }),
+        () => false,
+      ),
+    ).toBe(true)
+  })
+
+  it("names parties from names resolved since, and counts the other transfers", () => {
+    const activity = activityFromStored(
+      stored({
+        subannotations: [
+          subannotation(),
+          subannotation(),
+          subannotation({ contractAddress: EXECUTOR }),
+        ],
+      }),
+      [token],
+      (address) =>
+        address === SAFE ? { name: "vault.eth", system: "ENS" } : undefined,
+    )
+
+    expect(activity.position).toEqual([100, 2])
+    expect(activity.sender.name).toEqual("vault.eth")
+    expect(activity.otherTransferCount).toEqual(1)
+  })
+
+  it("lists the account's and an executed Safe's transfers in its details", () => {
+    const details = getStoredActivityDetails(
+      transaction(execTransaction),
+      stored({
+        subannotations: [
+          subannotation(),
+          subannotation({ account: SAFE.toLowerCase(), direction: "out" }),
+        ],
+      }),
+      [token],
+      noNames,
+    )
+
+    expect(details.balanceChanges.transfers).toHaveLength(1)
+    expect(details.safeBalanceChanges?.transfers).toEqual([
+      expect.objectContaining({ direction: "out" }),
+    ])
   })
 })

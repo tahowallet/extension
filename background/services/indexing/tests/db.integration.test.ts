@@ -60,6 +60,23 @@ describe("Indexing Database", () => {
       expect(activity?.needsTransactionIndex).toBeUndefined()
     })
 
+    it("pages an account's activities newest first from a cursor", async () => {
+      await db.putActivities([
+        stored({ hash: "0x1", position: [100, 3] }),
+        stored({ hash: "0x2", position: [100, 5] }),
+        stored({ hash: "0x3", position: [90, 0] }),
+        stored({ hash: "0x4", position: [110, 0], chainID: "10" }),
+        stored({ hash: "0x5", position: [120, 0], address: "0xb" }),
+      ])
+
+      const hashes = (page: StoredActivity[]) => page.map(({ hash }) => hash)
+      const first = await db.getActivityPage("0xa", "1", undefined, 2)
+      expect(hashes(first)).toEqual(["0x2", "0x1"])
+      expect(hashes(await db.getActivityPage("0xa", "1", first[1], 2))).toEqual(
+        ["0x3"],
+      )
+    })
+
     it("deletes an account's activities", async () => {
       await db.putActivities([stored(), stored({ address: "0xb" })])
       await db.deleteActivitiesFor("0xa")

@@ -1,4 +1,12 @@
-import { assetAmountToDesiredDecimals } from "../../assets"
+import {
+  AnyAsset,
+  assetAmountToDesiredDecimals,
+  isSmartContractFungibleAsset,
+  SmartContractFungibleAsset,
+} from "../../assets"
+import { isTrustedAsset } from "./asset-utils"
+import type { AnyEVMTransaction } from "../../networks"
+import type { NameResolverSystem } from "../../services/name"
 import {
   convertToEth,
   isMaxUint256,
@@ -55,7 +63,23 @@ export type Activity = {
    * others the transaction has.
    */
   otherTransferCount?: number
+  /** Where the activity sits in the account's list; absent until mined. */
+  position?: [number, number]
 }
+
+/** How many activities a page of an account's activity holds. */
+export const ACTIVITY_PAGE_SIZE = 25
+
+/** Where a page of an account's activity starts: below this activity. */
+export type ActivityCursor = {
+  position: [number, number]
+  hash: HexString
+}
+
+/** A name already resolved for an address, if there is one. */
+export type CachedNameLookup = (
+  address: HexString,
+) => { name: string; system: NameResolverSystem } | undefined
 
 export type ActivityDetail = {
   label: string
@@ -242,6 +266,14 @@ export const getActivity = (
     blockHash,
     value: getValue(transaction),
     fixedPointValue: getFixedPointValue(transaction),
+    ...(blockHeight !== null && {
+      position: [
+        blockHeight,
+        ("transactionIndex" in transaction
+          ? transaction.transactionIndex
+          : undefined) ?? -1,
+      ],
+    }),
   }
 
   if (isEnrichedTransaction(transaction)) {
@@ -461,6 +493,21 @@ export type ActivityDetails = {
   safeBalanceChanges?: ActivityBalanceChanges
 }
 
+function getDetailRows(
+  tx: AnyEVMTransaction,
+  blockTimestamp: number | undefined,
+): ActivityDetail[] {
+  return [
+    { label: "Block Height", value: getBlockHeight(tx) },
+    { label: "Amount", value: getAmount(tx) },
+    { label: "Max Fee/Gas", value: getGweiPrice(tx.maxFeePerGas) },
+    { label: "Gas Price", value: getGweiPrice(tx.gasPrice) },
+    { label: "Gas", value: "gasUsed" in tx ? tx.gasUsed.toString() : "" },
+    { label: "Nonce", value: tx.nonce.toString() },
+    { label: "Timestamp", value: getTimestamp(blockTimestamp) },
+  ]
+}
+
 export function getActivityDetails(
   tx: EnrichedEVMTransaction,
   accountAddress: HexString = tx.from,
@@ -469,18 +516,7 @@ export function getActivityDetails(
   const safeAddress = getExecutedSafeAddress(tx)
 
   return {
-    rows: [
-      { label: "Block Height", value: getBlockHeight(tx) },
-      { label: "Amount", value: getAmount(tx) },
-      { label: "Max Fee/Gas", value: getGweiPrice(tx.maxFeePerGas) },
-      { label: "Gas Price", value: getGweiPrice(tx.gasPrice) },
-      { label: "Gas", value: "gasUsed" in tx ? tx.gasUsed.toString() : "" },
-      { label: "Nonce", value: tx.nonce.toString() },
-      {
-        label: "Timestamp",
-        value: getTimestamp(tx.annotation?.blockTimestamp),
-      },
-    ],
+    rows: getDetailRows(tx, tx.annotation?.blockTimestamp),
     balanceChanges: {
       address: accountAddress,
       transfers: getTrustedAssetTransfersForAddress(
@@ -495,6 +531,131 @@ export function getActivityDetails(
           subannotations,
           safeAddress,
         ),
+      },
+    }),
+  }
+}
+
+/**
+ * Whether a stored activity is shown: the account sent or received the
+ * transaction, or a trusted token's transfer in it involves the account.
+ * Tokens can lose trust after an activity is stored.
+ */
+export function isShownActivity(
+  { activity, address, subannotations }: StoredActivity,
+  trustsToken: (contractAddress: HexString) => boolean,
+): boolean {
+  return (
+    sameEVMAddress(activity.from, address) ||
+    sameEVMAddress(activity.to, address) ||
+    subannotations.some(
+      ({ account, contractAddress }) =>
+        sameEVMAddress(account, address) && trustsToken(contractAddress),
+    )
+  )
+}
+
+/**
+ * A stored transfer as shown, or undefined unless the wallet knows and
+ * trusts its token.
+ */
+export function transferFromStored(
+  { direction, contractAddress, amount, counterparty }: ActivitySubannotation,
+  assets: AnyAsset[],
+  nameFor: CachedNameLookup,
+): AssetTransferForAddress | undefined {
+  const known = assets.find(
+    (candidate): candidate is SmartContractFungibleAsset =>
+      isSmartContractFungibleAsset(candidate) &&
+      sameEVMAddress(candidate.contractAddress, contractAddress),
+  )
+  if (known === undefined || !isTrustedAsset(known)) {
+    return undefined
+  }
+
+  const name = nameFor(counterparty)
+  return {
+    direction,
+    assetSymbol: known.symbol,
+    assetLogoUrl: known.metadata?.logoURL,
+    localizedDecimalAmount: assetAmountToDesiredDecimals(
+      { asset: known, amount },
+      ACTIVITY_DECIMALS,
+    ).toLocaleString("default", { maximumFractionDigits: ACTIVITY_DECIMALS }),
+    fixedPointAmount: { amount, decimals: known.decimals },
+    counterparty: {
+      address: counterparty,
+      ...(name !== undefined && {
+        name: name.name,
+        nameResolverSystem: name.system,
+      }),
+    },
+  }
+}
+
+/**
+ * A stored activity as shown, with names resolved since it was stored and
+ * its count of other transfers worked out from the tokens trusted now.
+ */
+export function activityFromStored(
+  { activity, position, address, subannotations }: StoredActivity,
+  assets: AnyAsset[],
+  nameFor: CachedNameLookup,
+): Activity {
+  const named = (party: Activity["recipient"]): Activity["recipient"] => {
+    const found =
+      party.address === undefined ? undefined : nameFor(party.address)
+    return found === undefined ? party : { ...party, name: found.name }
+  }
+
+  const { otherTransferCount: _, ...shown } = activity
+  const showsAccountTransfer =
+    activity.type === "asset-transfer" &&
+    !sameEVMAddress(activity.from, address) &&
+    !sameEVMAddress(activity.to, address)
+  const transferCount = showsAccountTransfer
+    ? subannotations.filter(
+        (subannotation) =>
+          sameEVMAddress(subannotation.account, address) &&
+          transferFromStored(subannotation, assets, nameFor) !== undefined,
+      ).length
+    : 0
+
+  return {
+    ...shown,
+    position,
+    recipient: named(activity.recipient),
+    sender: named(activity.sender),
+    ...(transferCount > 1 && { otherTransferCount: transferCount - 1 }),
+  }
+}
+
+/** An activity's details from what's stored for it, without enriching. */
+export function getStoredActivityDetails(
+  transaction: AnyEVMTransaction,
+  stored: StoredActivity,
+  assets: AnyAsset[],
+  nameFor: CachedNameLookup,
+): ActivityDetails {
+  const transfersOf = (account: HexString) =>
+    stored.subannotations
+      .filter((subannotation) => sameEVMAddress(subannotation.account, account))
+      .map((subannotation) =>
+        transferFromStored(subannotation, assets, nameFor),
+      )
+      .filter((transfer) => transfer !== undefined)
+  const safeAddress = getExecutedSafeAddress(transaction)
+
+  return {
+    rows: getDetailRows(transaction, stored.activity.blockTimestamp),
+    balanceChanges: {
+      address: stored.address,
+      transfers: transfersOf(stored.address),
+    },
+    ...(safeAddress !== undefined && {
+      safeBalanceChanges: {
+        address: safeAddress,
+        transfers: transfersOf(safeAddress),
       },
     }),
   }

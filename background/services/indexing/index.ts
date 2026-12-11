@@ -3,7 +3,12 @@ import type { HexString } from "../../types"
 import { AnyEVMTransaction, EVMNetwork, sameNetwork } from "../../networks"
 import { mentionsAddress, transactionParticipants } from "../../lib/erc20"
 import type { Transaction } from "../chain/db"
-import { buildStoredActivities } from "../../redux-slices/utils/activities-utils"
+import {
+  type ActivityCursor,
+  type StoredActivity,
+  buildStoredActivities,
+  isShownActivity,
+} from "../../redux-slices/utils/activities-utils"
 import type { AccountBalance, AddressOnNetwork } from "../../accounts"
 import {
   AnyAsset,
@@ -553,6 +558,54 @@ export default class IndexingService extends BaseService<Events> {
     } catch (error) {
       logger.error(`Couldn't store activity for ${transaction.hash}`, error)
     }
+  }
+
+  /**
+   * Up to `limit` of an account's activities below `before`, newest first,
+   * leaving out those it's in only through tokens that aren't trusted now.
+   */
+  async getActivityPage(
+    address: HexString,
+    network: EVMNetwork,
+    before: ActivityCursor | undefined,
+    limit: number,
+  ): Promise<StoredActivity[]> {
+    const shown: StoredActivity[] = []
+    let cursor = before
+    while (shown.length < limit) {
+      // oxlint-disable-next-line no-await-in-loop
+      const stored = await this.db.getActivityPage(
+        normalizeEVMAddress(address),
+        network.chainID,
+        cursor,
+        limit,
+      )
+      shown.push(
+        ...stored.filter((activity) =>
+          isShownActivity(activity, (contractAddress) =>
+            this.trustsToken(network, contractAddress),
+          ),
+        ),
+      )
+      const last = stored.at(-1)
+      if (last === undefined || stored.length < limit) {
+        break
+      }
+      cursor = { position: last.position, hash: last.hash }
+    }
+    return shown.slice(0, limit)
+  }
+
+  async getStoredActivity(
+    address: HexString,
+    chainID: string,
+    hash: HexString,
+  ): Promise<StoredActivity | undefined> {
+    return this.db.getStoredActivity(
+      normalizeEVMAddress(address),
+      chainID,
+      hash,
+    )
   }
 
   #activityBackfill: Promise<void> | undefined

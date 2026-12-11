@@ -17,6 +17,7 @@ import {
 } from "./utils/activities-utils"
 import type {
   Activity,
+  ActivityCursor,
   ActivityDetail,
   ActivityDetails,
 } from "./utils/activities-utils"
@@ -204,6 +205,18 @@ export const {
 } = activitiesSlice.actions
 
 export default activitiesSlice.reducer
+
+/** A page of an account's activity below `before`. */
+export const fetchActivityPage = createBackgroundAsyncThunk(
+  "activities/fetchActivityPage",
+  async (
+    {
+      addressOnNetwork,
+      before,
+    }: { addressOnNetwork: AddressOnNetwork; before: ActivityCursor },
+    { extra: { main } },
+  ) => main.getActivityPage(addressOnNetwork, before),
+)
 
 export const fetchSelectedActivityDetails = createBackgroundAsyncThunk(
   "activities/fetchSelectedActivityDetails",
