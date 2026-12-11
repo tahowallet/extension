@@ -2,27 +2,31 @@ import { ETHEREUM } from "../../constants"
 import type { Transaction } from "../../services/chain/db"
 import { createAnyEVMTransaction } from "../../tests/factories"
 import reducer, { initializeActivities } from "../activities"
+import { getActivity } from "../utils/activities-utils"
 
 const SENDER = "0x3333333333333333333333333333333333333333"
-const TOKEN = "0x4444444444444444444444444444444444444444"
 const RECEIVER = "0x1111111111111111111111111111111111111111"
 const BYSTANDER = "0x5555555555555555555555555555555555555555"
 
 describe("activities", () => {
-  it("lists a transaction only for the accounts it's activity for", () => {
-    const transaction = createAnyEVMTransaction({
-      network: ETHEREUM,
-      from: SENDER,
-      to: TOKEN,
-    }) as unknown as Transaction
+  it("lists a pending transaction only for its sender and recipient", () => {
+    const transaction = {
+      ...createAnyEVMTransaction({
+        network: ETHEREUM,
+        from: SENDER,
+        to: RECEIVER,
+      }),
+      blockHash: null,
+      blockHeight: null,
+    } as unknown as Transaction
 
     const { activities } = reducer(
       undefined,
       initializeActivities({
-        transactions: [{ transaction, forAccounts: [RECEIVER] }],
-        accounts: [RECEIVER, BYSTANDER].map((address) => ({
-          address,
-          network: ETHEREUM,
+        unmined: [transaction],
+        pages: [RECEIVER, BYSTANDER].map((address) => ({
+          account: { address, network: ETHEREUM },
+          activities: [],
         })),
       }),
     )
@@ -30,6 +34,71 @@ describe("activities", () => {
     expect(
       activities[RECEIVER]?.[ETHEREUM.chainID]?.map(({ hash }) => hash),
     ).toEqual([transaction.hash])
-    expect(activities[BYSTANDER]).toBeUndefined()
+    expect(activities[BYSTANDER]?.[ETHEREUM.chainID]).toEqual([])
+  })
+
+  it("shows pending activity ahead of the first page, a page in all", () => {
+    const mined = Array.from({ length: 25 }, (_, i) =>
+      getActivity(
+        createAnyEVMTransaction({
+          network: ETHEREUM,
+          from: RECEIVER,
+          blockHeight: 100 - i,
+          nonce: 50 - i,
+        }),
+        RECEIVER,
+      ),
+    )
+    const pending = createAnyEVMTransaction({
+      network: ETHEREUM,
+      from: RECEIVER,
+      blockHash: null,
+      blockHeight: null,
+      nonce: 51,
+    }) as Transaction
+
+    const { activities } = reducer(
+      undefined,
+      initializeActivities({
+        unmined: [pending],
+        pages: [
+          {
+            account: { address: RECEIVER, network: ETHEREUM },
+            activities: mined,
+          },
+        ],
+      }),
+    )
+
+    const list = activities[RECEIVER]?.[ETHEREUM.chainID] ?? []
+    expect(list).toHaveLength(25)
+    expect(list[0].hash).toEqual(pending.hash)
+    expect(list[24].hash).toEqual(mined[23].hash)
+  })
+
+  it("keeps a dropped transaction in the list", () => {
+    const dropped = {
+      ...createAnyEVMTransaction({
+        network: ETHEREUM,
+        from: RECEIVER,
+        blockHash: null,
+        blockHeight: null,
+      }),
+      status: 0,
+    } as unknown as Transaction
+
+    const { activities } = reducer(
+      undefined,
+      initializeActivities({
+        unmined: [dropped],
+        pages: [
+          { account: { address: RECEIVER, network: ETHEREUM }, activities: [] },
+        ],
+      }),
+    )
+
+    expect(activities[RECEIVER]?.[ETHEREUM.chainID]).toEqual([
+      expect.objectContaining({ hash: dropped.hash, status: 0 }),
+    ])
   })
 })

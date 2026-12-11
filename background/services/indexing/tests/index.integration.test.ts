@@ -587,6 +587,58 @@ describe("IndexingService", () => {
         expect(await stored(untrusted.hash)).toBeUndefined()
       })
 
+      it("announces the first pages once the backfill finishes", async () => {
+        const { chainDb } = await setUp()
+        const mine = minedFrom(ACCOUNT, 10)
+        await chainDb.addOrUpdateTransaction(mine, "local")
+        jest.spyOn(chainService, "getUnminedTransactions").mockResolvedValue([])
+        const built: unknown[] = []
+        indexingService.emitter.on("activitiesBuilt", (payload) => {
+          built.push(payload)
+        })
+
+        await indexingService.continueActivityBackfill()
+
+        expect(built).toEqual([
+          {
+            accounts: [{ address: ACCOUNT, network: ETHEREUM }],
+            unmined: [],
+            pages: [
+              {
+                account: { address: ACCOUNT, network: ETHEREUM },
+                activities: [expect.objectContaining({ hash: mine.hash })],
+              },
+            ],
+          },
+        ])
+      })
+
+      it("builds a newly tracked account's activity and emits its first page", async () => {
+        const { chainDb, stored } = await setUp()
+        const mine = minedFrom(ACCOUNT, 10)
+        await chainDb.addOrUpdateTransaction(mine, "local")
+        jest.spyOn(chainService, "getUnminedTransactions").mockResolvedValue([])
+        const emitted = new Promise((resolve) => {
+          indexingService.emitter.on("initializeActivitiesForAccount", resolve)
+        })
+
+        await chainService.emitter.emit("newAccountToTrack", {
+          address: ACCOUNT,
+          network: ETHEREUM,
+        })
+
+        expect(await emitted).toEqual({
+          unmined: [],
+          pages: [
+            {
+              account: { address: ACCOUNT, network: ETHEREUM },
+              activities: [expect.objectContaining({ hash: mine.hash })],
+            },
+          ],
+        })
+        expect(await stored(mine.hash)).toBeDefined()
+      })
+
       it("looks up transaction indices only for activities sharing a block", async () => {
         const { chainDb, indexingDb, stored } = await setUp()
         const alone = minedFrom(ACCOUNT, 10)

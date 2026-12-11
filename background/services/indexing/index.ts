@@ -4,6 +4,7 @@ import { AnyEVMTransaction, EVMNetwork, sameNetwork } from "../../networks"
 import { mentionsAddress, transactionParticipants } from "../../lib/erc20"
 import type { Transaction } from "../chain/db"
 import {
+  ACTIVITY_PAGE_SIZE,
   type ActivityCursor,
   type StoredActivity,
   buildStoredActivities,
@@ -92,6 +93,15 @@ const TRANSACTION_INDEX_CHECKS = 200
 /** Receipts looked up for a transaction index in one run. */
 const TRANSACTION_INDEX_LOOKUPS = 20
 
+/**
+ * The newest page of each account's activity, and the transactions that
+ * aren't mined: pending and dropped.
+ */
+export type FirstActivityPages = {
+  pages: { account: AddressOnNetwork; activities: StoredActivity[] }[]
+  unmined: Transaction[]
+}
+
 interface Events extends ServiceLifecycleEvents {
   accountsWithBalances: {
     /**
@@ -123,19 +133,15 @@ interface Events extends ServiceLifecycleEvents {
   }
   refreshAsset: SmartContractFungibleAsset
   removeAssetData: SmartContractFungibleAsset
-  /**
-   * Saved transactions to show as activity at startup, each with the
-   * normalized addresses it's activity for.
-   */
-  initializeActivities: {
-    transactions: { transaction: Transaction; forAccounts: string[] }[]
-    accounts: AddressOnNetwork[]
-  }
-  /** A newly tracked account's saved transactions that are its activity. */
-  initializeActivitiesForAccount: {
-    transactions: Transaction[]
-    account: AddressOnNetwork
-  }
+  /** Without pages while activities are still being built. */
+  initializeActivities: { accounts: AddressOnNetwork[] } & (
+    | FirstActivityPages
+    | { pages?: undefined }
+  )
+  /** Activities have been built from the transactions stored before them. */
+  activitiesBuilt: { accounts: AddressOnNetwork[] } & FirstActivityPages
+  /** A newly tracked account's first page of activity. */
+  initializeActivitiesForAccount: FirstActivityPages
 }
 
 function allowVerifyAssetByManualImport(
@@ -266,34 +272,26 @@ export default class IndexingService extends BaseService<Events> {
       },
     })
 
-    // The chain service emits saved transactions while it starts, which can
-    // be before this service starts.
-    this.chainService.emitter.on(
-      "initializeActivities",
-      async ({ transactions, accounts }) => {
-        await this.assetsReady()
-        this.emitter.emit("initializeActivities", {
-          accounts,
-          transactions: transactions.map((transaction) => ({
-            transaction,
-            forAccounts: [...this.trustedTransactionParticipants(transaction)],
-          })),
-        })
-      },
-    )
-    this.chainService.emitter.on(
-      "initializeActivitiesForAccount",
-      async ({ transactions, account }) => {
-        await this.assetsReady()
-        const address = normalizeEVMAddress(account.address)
-        this.emitter.emit("initializeActivitiesForAccount", {
-          account,
-          transactions: transactions.filter((transaction) =>
-            this.trustedTransactionParticipants(transaction).has(address),
-          ),
-        })
-      },
-    )
+    // Subscribed here, since the chain service can start before this one.
+    this.chainService.emitter.on("serviceStarted", async () => {
+      await this.assetsReady()
+      const accounts = await this.chainService.getAccountsToTrack()
+      const { done } = await this.db.getActivityBackfill()
+      this.emitter.emit(
+        "initializeActivities",
+        done
+          ? { accounts, ...(await this.readFirstActivityPages(accounts)) }
+          : { accounts },
+      )
+    })
+    this.chainService.emitter.on("newAccountToTrack", async (account) => {
+      await this.assetsReady()
+      await this.buildSavedActivities(account)
+      this.emitter.emit(
+        "initializeActivitiesForAccount",
+        await this.readFirstActivityPages([account]),
+      )
+    })
     this.chainService.emitter.on("transaction", async ({ transaction }) => {
       if (transaction.blockHeight === null) {
         return
@@ -608,6 +606,50 @@ export default class IndexingService extends BaseService<Events> {
     )
   }
 
+  /** The first page of each account's activity, and unmined transactions. */
+  private async readFirstActivityPages(
+    accounts: AddressOnNetwork[],
+  ): Promise<FirstActivityPages> {
+    const pages = await Promise.all(
+      accounts.map(async (account) => ({
+        account,
+        activities: await this.getActivityPage(
+          account.address,
+          account.network,
+          undefined,
+          ACTIVITY_PAGE_SIZE,
+        ),
+      })),
+    )
+    const networks = [
+      ...new Map(
+        accounts.map(({ network }) => [network.chainID, network]),
+      ).values(),
+    ]
+    return {
+      pages,
+      unmined: await this.chainService.getUnminedTransactions(networks),
+    }
+  }
+
+  /** Builds a newly tracked account's activity from saved transactions. */
+  private async buildSavedActivities(account: AddressOnNetwork): Promise<void> {
+    const address = normalizeEVMAddress(account.address)
+    const transactions =
+      await this.chainService.getSavedTransactionsMentioning(account)
+    await this.db.putActivities(
+      transactions
+        .filter((transaction) =>
+          this.trustedTransactionParticipants(transaction).has(address),
+        )
+        .flatMap((transaction) =>
+          buildStoredActivities(transaction, [address], ({ contractAddress }) =>
+            this.trustsToken(transaction.network, contractAddress),
+          ),
+        ),
+    )
+  }
+
   #activityBackfill: Promise<void> | undefined
 
   /**
@@ -674,6 +716,13 @@ export default class IndexingService extends BaseService<Events> {
         }
         // oxlint-disable-next-line no-await-in-loop
         await this.db.putActivityBackfill(backfill)
+      }
+      if (backfill.done) {
+        const built = await this.chainService.getAccountsToTrack()
+        this.emitter.emit("activitiesBuilt", {
+          accounts: built,
+          ...(await this.readFirstActivityPages(built)),
+        })
       }
     } catch (error) {
       logger.error("Couldn't build activities from stored transactions", error)

@@ -28,6 +28,7 @@ import {
   AnalyticsService,
 } from ".."
 import type { AddressBookUpdateResult } from "../name"
+import type { FirstActivityPages } from "../indexing"
 
 import { HexString, NormalizedEVMAddress } from "../../types"
 import {
@@ -161,6 +162,7 @@ import { PermissionMap } from "../provider-bridge/utils"
 import { TAHO_INTERNAL_ORIGIN } from "../internal-ethereum-provider/constants"
 import {
   ActivityDetails,
+  type ActivityPages,
   addActivity,
   initializeActivities,
   initializeActivitiesForAccount,
@@ -764,13 +766,23 @@ export default class ReduxService extends BaseService<never> {
     // Initialize activities for all accounts once on and then
     // initialize for each account when it is needed
     this.indexingService.emitter.on("initializeActivities", async (payload) => {
-      this.store.dispatch(initializeActivities(payload))
-      await this.enrichActivitiesForSelectedAccount()
+      // Until activities are built, the store keeps the ones it has.
+      if (payload.pages !== undefined) {
+        this.store.dispatch(initializeActivities(this.shownPages(payload)))
+        await this.enrichActivitiesForSelectedAccount()
+      }
+
+      this.indexingService.emitter.on("activitiesBuilt", async (built) => {
+        this.store.dispatch(initializeActivities(this.shownPages(built)))
+        await this.enrichActivitiesForSelectedAccount()
+      })
 
       this.indexingService.emitter.on(
         "initializeActivitiesForAccount",
         async (payloadForAccount) => {
-          this.store.dispatch(initializeActivitiesForAccount(payloadForAccount))
+          this.store.dispatch(
+            initializeActivitiesForAccount(this.shownPages(payloadForAccount)),
+          )
           await this.enrichActivitiesForSelectedAccount()
         },
       )
@@ -1935,6 +1947,22 @@ export default class ReduxService extends BaseService<never> {
     } catch (error) {
       logger.warn(`Couldn't enrich activity ${activity.hash}`, error)
       return activity
+    }
+  }
+
+  private shownPages({ pages, unmined }: FirstActivityPages): ActivityPages {
+    return {
+      unmined,
+      pages: pages.map(({ account, activities }) => {
+        const assets = this.indexingService.getCachedAssets(account.network)
+        const nameFor = this.cachedNameLookup(account.network)
+        return {
+          account,
+          activities: activities.map((activity) =>
+            activityFromStored(activity, assets, nameFor),
+          ),
+        }
+      }),
     }
   }
 
