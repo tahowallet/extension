@@ -22,7 +22,7 @@ import type {
   ActivityDetails,
 } from "./utils/activities-utils"
 
-export type { Activity, ActivityDetail, ActivityDetails }
+export type { Activity, ActivityCursor, ActivityDetail, ActivityDetails }
 export { INFINITE_VALUE }
 export type Activities = {
   [address: string]: {

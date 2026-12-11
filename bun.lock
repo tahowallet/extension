@@ -149,6 +149,7 @@
         "@reduxjs/toolkit": "^1.9.4",
         "@tallyho/provider-bridge-shared": "0.0.1",
         "@tallyho/tally-background": "0.0.1",
+        "@tanstack/react-query": "^5.108.4",
         "@testing-library/jest-dom": "^6.0.0",
         "@testing-library/react": "14.0.0",
         "@testing-library/user-event": "14.4.3",
@@ -675,6 +676,10 @@
     "@tallyho/tally-ui": ["@tallyho/tally-ui@workspace:ui"],
 
     "@tallyho/window-provider": ["@tallyho/window-provider@workspace:window-provider"],
+
+    "@tanstack/query-core": ["@tanstack/query-core@5.108.4", "", {}, "sha512-2Ks5dlLWz4eXJrthOyG0qW3SLt3xx0RrQmAmN0rnmogiaaOYuWiAe6HAm9KE2b2v8nig+vraNz8fsfZ6fF6zFg=="],
+
+    "@tanstack/react-query": ["@tanstack/react-query@5.108.4", "", { "dependencies": { "@tanstack/query-core": "5.108.4" }, "peerDependencies": { "@types/react": "^18 || ^19", "react": "^18 || ^19" }, "optionalPeers": ["@types/react"] }, "sha512-GlTa94kfEKTVsbzXe58rFA3GZ0ZE7N1aFtbZAfOS3XxMv8YNn4C+8rsz40LorHLazdm5PsqCroWaYAR+ZkMXMQ=="],
 
     "@testing-library/dom": ["@testing-library/dom@9.3.4", "", { "dependencies": { "@babel/code-frame": "^7.10.4", "@babel/runtime": "^7.12.5", "@types/aria-query": "^5.0.1", "aria-query": "5.1.3", "chalk": "^4.1.0", "dom-accessibility-api": "^0.5.9", "lz-string": "^1.5.0", "pretty-format": "^27.0.2" } }, "sha512-FlS4ZWlp97iiNWig0Muq8p+3rVDjRiYE+YKGbAqXOu9nwJFFOdL00kFpz42M+4huzYi86vAK1sOOfyOG45muIQ=="],
 
