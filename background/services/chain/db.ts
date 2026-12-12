@@ -37,6 +37,27 @@ export type Transaction = AnyEVMTransaction & {
   firstSeen: UNIXTime
   /** When lookups started finding nothing, while they still do. */
   missingSince?: UNIXTime
+  /**
+   * Set until the transaction has a receipt: "pending" until it's mined,
+   * then "awaiting-receipt", or "dropped" if it never makes it.
+   */
+  stage?: "pending" | "awaiting-receipt" | "dropped"
+}
+
+/** Where a transaction is short of a receipt, if anywhere. */
+export function transactionStage(
+  transaction: AnyEVMTransaction,
+): Transaction["stage"] {
+  if ("status" in transaction) {
+    return transaction.blockHeight === null ? "dropped" : undefined
+  }
+  if (transaction.blockHash === null || transaction.blockHeight === null) {
+    return "pending"
+  }
+  return typeof transaction.blockHash === "string" &&
+    transaction.blockHash !== ""
+    ? "awaiting-receipt"
+    : undefined
 }
 
 /**
@@ -414,6 +435,29 @@ export class ChainDatabase extends Dexie {
     this.version(16).stores({
       tokenTransferBackfills: "&[address+chainID+contractAddress]",
     })
+
+    // Marks transactions short of a receipt so they can be found by index.
+    // Also drops blockNumber, which never matched a field.
+    //
+    // Development builds used versions 17 and 18 for an earlier take on
+    // activity storage, which kept activities in this database, so this
+    // skips to 19 and drops those tables where they exist.
+    this.version(19)
+      .stores({
+        chainTransactions:
+          "&[hash+network.name],hash,from,[from+network.name],to,[to+network.name],nonce,[nonce+from+network.name],blockHash,network.name,firstSeen,dataSource,[network.name+stage]",
+        activities: null,
+        activityBackfill: null,
+      })
+      .upgrade((tx) =>
+        tx
+          .table<Transaction>("chainTransactions")
+          .filter((transaction) => transactionStage(transaction) !== undefined)
+          .modify((transaction) => {
+            // oxlint-disable-next-line no-param-reassign
+            transaction.stage = transactionStage(transaction)
+          }),
+      )
   }
 
   async initialize(): Promise<void> {
@@ -978,6 +1022,30 @@ export class ChainDatabase extends Dexie {
     return this.chainTransactions.toArray()
   }
 
+  /** Stored transactions in key order, starting after the given key. */
+  async getTransactionsAfter(
+    after: [string, string] | undefined,
+    limit: number,
+  ): Promise<Transaction[]> {
+    const transactions =
+      after === undefined
+        ? this.chainTransactions.toCollection()
+        : this.chainTransactions.where(":id").above(after)
+    return transactions.limit(limit).toArray()
+  }
+
+  /** Records a stored transaction's index in its block. */
+  async setTransactionIndex(
+    network: Network,
+    hash: string,
+    transactionIndex: number,
+  ): Promise<void> {
+    await this.chainTransactions
+      .where("[hash+network.name]")
+      .equals([hash, network.name])
+      .modify({ transactionIndex })
+  }
+
   async getTransactionsForNetworkQuery(
     network: Network,
   ): Promise<Collection<Transaction, [string, string]>> {
@@ -994,13 +1062,18 @@ export class ChainDatabase extends Dexie {
   async getNetworkPendingTransactions(
     network: Network,
   ): Promise<Transaction[]> {
-    const transactions = await this.getTransactionsForNetworkQuery(network)
-    return transactions
-      .filter(
-        (transaction) =>
-          !("status" in transaction) &&
-          (transaction.blockHash === null || transaction.blockHeight === null),
-      )
+    return this.chainTransactions
+      .where("[network.name+stage]")
+      .equals([network.name, "pending"])
+      .toArray()
+  }
+
+  async getNetworkDroppedTransactions(
+    network: Network,
+  ): Promise<Transaction[]> {
+    return this.chainTransactions
+      .where("[network.name+stage]")
+      .equals([network.name, "dropped"])
       .toArray()
   }
 
@@ -1012,15 +1085,10 @@ export class ChainDatabase extends Dexie {
     network: Network,
     since: UNIXTime,
   ): Promise<Transaction[]> {
-    const transactions = await this.getTransactionsForNetworkQuery(network)
-    return transactions
-      .filter(
-        (transaction) =>
-          !("status" in transaction) &&
-          typeof transaction.blockHash === "string" &&
-          transaction.blockHash !== "" &&
-          transaction.firstSeen >= since,
-      )
+    return this.chainTransactions
+      .where("[network.name+stage]")
+      .equals([network.name, "awaiting-receipt"])
+      .filter((transaction) => transaction.firstSeen >= since)
       .toArray()
   }
 
@@ -1066,10 +1134,13 @@ export class ChainDatabase extends Dexie {
         tx.hash,
         tx.network.name,
       ])
+      const { stage: _, ...transaction } = tx as Transaction
+      const stage = transactionStage(tx)
       await this.chainTransactions.put({
-        ...tx,
+        ...transaction,
         firstSeen: existing?.firstSeen ?? Date.now(),
         dataSource,
+        ...(stage !== undefined && { stage }),
       })
     })
   }

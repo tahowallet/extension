@@ -11,7 +11,11 @@ import {
   SmartContractFungibleAsset,
   TokenListCitation,
 } from "../../assets"
-import type { DeepWriteable } from "../../types"
+import type { DeepWriteable, HexString } from "../../types"
+import type {
+  ActivityCursor,
+  StoredActivity,
+} from "../../redux-slices/utils/activities-utils"
 import { fixPolygonWETHIssue, polygonTokenListURL } from "./token-list-edit"
 import { normalizeEVMAddress } from "../../lib/utils"
 import { deleteInBatches } from "../../lib/dexie-batches"
@@ -122,6 +126,20 @@ function numberArrayCompare(arr1: number[], arr2: number[]) {
   return 0
 }
 
+/**
+ * Sorts after any position. `Dexie.maxKey` is a string, which sorts before
+ * arrays.
+ */
+const AFTER_EVERY_POSITION = [[]]
+
+/** How far activities have been built from transactions stored before them. */
+export type ActivityBackfill = {
+  id: "transactions"
+  /** The key of the last stored transaction built from. */
+  after?: [string, string]
+  done: boolean
+}
+
 export class IndexingDatabase extends Dexie {
   private prices!: Dexie.Table<PriceMeasurement, number>
 
@@ -148,6 +166,17 @@ export class IndexingDatabase extends Dexie {
     SmartContractFungibleAsset,
     [string, string]
   >
+
+  /**
+   * Each tracked account's activity in mined transactions, keyed by address,
+   * chain ID and transaction hash.
+   */
+  private activities!: Dexie.Table<
+    StoredActivity,
+    [HexString, string, HexString]
+  >
+
+  private activityBackfill!: Dexie.Table<ActivityBackfill, string>
 
   constructor(options?: DexieOptions) {
     super("tally/indexing", options)
@@ -257,6 +286,160 @@ export class IndexingDatabase extends Dexie {
           delete customAsset.metadata?.discoveryTxHash
         }),
     )
+
+    this.version(7).stores({
+      activities:
+        "&[address+chainID+hash],[address+chainID+position+hash],[chainID+hash],address,needsTransactionIndex",
+      activityBackfill: "&id",
+    })
+  }
+
+  /**
+   * Stores activities without losing an enrichment or a known position to a
+   * write that lacks them.
+   */
+  async putActivities(activities: StoredActivity[]): Promise<void> {
+    if (activities.length === 0) {
+      return
+    }
+    await this.transaction("rw", this.activities, async () => {
+      const existing = await this.activities.bulkGet(
+        activities.map(({ address, chainID, hash }) => [
+          address,
+          chainID,
+          hash,
+        ]),
+      )
+      await this.activities.bulkPut(
+        activities.map((activity, i) => {
+          const stored = existing[i]
+          if (stored === undefined) {
+            return activity
+          }
+          const keepsPosition =
+            activity.needsTransactionIndex === 1 &&
+            stored.needsTransactionIndex === undefined &&
+            stored.position[0] === activity.position[0]
+          const merged =
+            stored.version > activity.version
+              ? {
+                  ...activity,
+                  version: stored.version,
+                  activity: {
+                    ...stored.activity,
+                    status: activity.activity.status,
+                    blockHeight: activity.activity.blockHeight,
+                    blockHash: activity.activity.blockHash,
+                  },
+                  subannotations:
+                    activity.subannotations.length > 0
+                      ? activity.subannotations
+                      : stored.subannotations,
+                }
+              : activity
+          if (!keepsPosition) {
+            return merged
+          }
+          const { needsTransactionIndex: _, ...positioned } = merged
+          return { ...positioned, position: stored.position }
+        }),
+      )
+    })
+  }
+
+  async getStoredActivity(
+    address: HexString,
+    chainID: string,
+    hash: HexString,
+  ): Promise<StoredActivity | undefined> {
+    return this.activities.get([address, chainID, hash])
+  }
+
+  /** An account's activities on a chain, newest first, below `before`. */
+  async getActivityPage(
+    address: HexString,
+    chainID: string,
+    before: ActivityCursor | undefined,
+    limit: number,
+  ): Promise<StoredActivity[]> {
+    return this.activities
+      .where("[address+chainID+position+hash]")
+      .between(
+        [address, chainID, Dexie.minKey, Dexie.minKey],
+        before === undefined
+          ? [address, chainID, AFTER_EVERY_POSITION, Dexie.minKey]
+          : [address, chainID, before.position, before.hash],
+        true,
+        false,
+      )
+      .reverse()
+      .limit(limit)
+      .toArray()
+  }
+
+  async deleteActivitiesFor(address: HexString): Promise<void> {
+    await this.activities.where("address").equals(address).delete()
+  }
+
+  async getActivityBackfill(): Promise<ActivityBackfill> {
+    return (
+      (await this.activityBackfill.get("transactions")) ?? {
+        id: "transactions",
+        done: false,
+      }
+    )
+  }
+
+  async putActivityBackfill(backfill: ActivityBackfill): Promise<void> {
+    await this.activityBackfill.put(backfill)
+  }
+
+  async getActivitiesNeedingTransactionIndex(
+    limit: number,
+  ): Promise<StoredActivity[]> {
+    return this.activities
+      .where("needsTransactionIndex")
+      .equals(1)
+      .limit(limit)
+      .toArray()
+  }
+
+  /** Whether the account has another activity in the same block. */
+  async sharesBlock({
+    address,
+    chainID,
+    position: [block],
+  }: StoredActivity): Promise<boolean> {
+    const inBlock = await this.activities
+      .where("[address+chainID+position+hash]")
+      .between(
+        [address, chainID, [block, Dexie.minKey], Dexie.minKey],
+        [address, chainID, [block, Dexie.maxKey], Dexie.maxKey],
+      )
+      .count()
+    return inBlock > 1
+  }
+
+  /**
+   * Records a transaction's index in its block on its activities, or without
+   * one, stops looking for it.
+   */
+  async setTransactionIndex(
+    chainID: string,
+    hash: HexString,
+    transactionIndex: number | undefined,
+  ): Promise<void> {
+    await this.activities
+      .where("[chainID+hash]")
+      .equals([chainID, hash])
+      .modify((activity) => {
+        if (transactionIndex !== undefined) {
+          // oxlint-disable-next-line no-param-reassign
+          activity.position = [activity.position[0], transactionIndex]
+        }
+        // oxlint-disable-next-line no-param-reassign
+        delete activity.needsTransactionIndex
+      })
   }
 
   async savePriceMeasurement(
@@ -331,7 +514,8 @@ export class IndexingDatabase extends Dexie {
 
   /**
    * Returns the chain IDs of the tokens this database tracks or keeps
-   * custom metadata for, read from their indexes.
+   * custom metadata for, and of the activity it stores, read from their
+   * indexes.
    *
    * Note that raw balance and price measurements aren't covered, since
    * nothing reads them back.
@@ -340,6 +524,7 @@ export class IndexingDatabase extends Dexie {
     const chainIDs = await Promise.all([
       this.customAssets.orderBy("homeNetwork.chainID").uniqueKeys(),
       this.assetsToTrack.orderBy("homeNetwork.chainID").uniqueKeys(),
+      this.getActivityChainIDs(),
     ])
     return new Set(
       chainIDs
@@ -349,13 +534,32 @@ export class IndexingDatabase extends Dexie {
   }
 
   /**
-   * Removes a chain's tracked tokens and custom token metadata, in bounded
-   * batches, and returns the number of rows deleted.
+   * The chains with stored activity. Jumps from one chain's rows to the next
+   * on the [chainID+hash] index, so it takes a read per chain rather than
+   * per row.
+   */
+  private async getActivityChainIDs(): Promise<string[]> {
+    const chainIDs: string[] = []
+    let next = await this.activities.orderBy("[chainID+hash]").first()
+    while (next !== undefined) {
+      chainIDs.push(next.chainID)
+      // oxlint-disable-next-line no-await-in-loop
+      next = await this.activities
+        .where("[chainID+hash]")
+        .above([next.chainID, Dexie.maxKey])
+        .first()
+    }
+    return chainIDs
+  }
+
+  /**
+   * Removes a chain's tracked tokens, custom token metadata and activity, in
+   * bounded batches, and returns the number of rows deleted.
    *
    * A removed network's tokens would otherwise be checked for balances on a
    * chain no provider serves, and loaded back into the wallet's assets.
    *
-   * @param chainID The chain whose tokens to remove.
+   * @param chainID The chain whose data to remove.
    */
   async removeChainData(chainID: string): Promise<number> {
     const customAssets = await deleteInBatches(
@@ -372,7 +576,14 @@ export class IndexingDatabase extends Dexie {
         .equals(chainID)
         .primaryKeys(),
     )
-    return customAssets + assetsToTrack
+    const activities = await deleteInBatches(
+      this.activities,
+      await this.activities
+        .where("[chainID+hash]")
+        .between([chainID, Dexie.minKey], [chainID, Dexie.maxKey])
+        .primaryKeys(),
+    )
+    return customAssets + assetsToTrack + activities
   }
 
   async getRemovedCustomAssetsByNetworks(

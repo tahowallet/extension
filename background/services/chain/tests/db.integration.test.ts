@@ -343,6 +343,88 @@ describe("Chain Database", () => {
       ).toBeTruthy()
     })
   })
+  describe("transaction stages", () => {
+    it("stops listing a transaction as pending once it's confirmed", async () => {
+      const pending = createAnyEVMTransaction({
+        network: ETHEREUM,
+        blockHash: null,
+        blockHeight: null,
+      })
+      await db.addOrUpdateTransaction(pending, "local")
+      expect(await db.getNetworkPendingTransactions(ETHEREUM)).toHaveLength(1)
+
+      await db.addOrUpdateTransaction(
+        {
+          ...pending,
+          blockHash: "0xb",
+          blockHeight: 10,
+          status: 1,
+          gasUsed: 1n,
+          logs: [],
+        },
+        "local",
+      )
+      expect(await db.getNetworkPendingTransactions(ETHEREUM)).toEqual([])
+      expect(
+        await db.getNetworkTransactionsAwaitingReceipts(ETHEREUM, 0),
+      ).toEqual([])
+    })
+
+    it("lists a dropped transaction as dropped rather than pending", async () => {
+      const pending = createAnyEVMTransaction({
+        network: ETHEREUM,
+        blockHash: null,
+        blockHeight: null,
+      })
+      await db.addOrUpdateTransaction(pending, "local")
+      await db.addOrUpdateTransaction(
+        { ...pending, status: 0, blockHash: null, blockHeight: null },
+        "local",
+      )
+
+      expect(await db.getNetworkPendingTransactions(ETHEREUM)).toEqual([])
+      expect(
+        (await db.getNetworkDroppedTransactions(ETHEREUM)).map(
+          ({ hash }) => hash,
+        ),
+      ).toEqual([pending.hash])
+    })
+
+    it("marks transactions still being followed on upgrade", async () => {
+      const legacyDb = new Dexie("tally/chain", { indexedDB })
+      legacyDb.version(16).stores({
+        chainTransactions:
+          "&[hash+network.name],hash,from,[from+network.name],to,[to+network.name],nonce,[nonce+from+network.name],blockHash,blockNumber,network.name,firstSeen,dataSource",
+      })
+      await legacyDb.open()
+      const pending = createAnyEVMTransaction({
+        network: ETHEREUM,
+        blockHash: null,
+        blockHeight: null,
+      })
+      const confirmed = {
+        ...createAnyEVMTransaction({ network: ETHEREUM }),
+        status: 1,
+      }
+      await legacyDb.table("chainTransactions").bulkPut(
+        [pending, confirmed].map((tx) => ({
+          ...tx,
+          firstSeen: 1,
+          dataSource: "local",
+        })),
+      )
+      legacyDb.close()
+
+      await db.open()
+
+      expect(
+        (await db.getNetworkPendingTransactions(ETHEREUM)).map(
+          ({ hash }) => hash,
+        ),
+      ).toEqual([pending.hash])
+    })
+  })
+
   describe("getNetworkTransactionsAwaitingReceipts", () => {
     it("returns recent mined transactions without a receipt", async () => {
       const clock = sinon.useFakeTimers({ now: 1_000_000, toFake: ["Date"] })
