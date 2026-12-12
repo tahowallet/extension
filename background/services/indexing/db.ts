@@ -514,7 +514,8 @@ export class IndexingDatabase extends Dexie {
 
   /**
    * Returns the chain IDs of the tokens this database tracks or keeps
-   * custom metadata for, read from their indexes.
+   * custom metadata for, and of the activity it stores, read from their
+   * indexes.
    *
    * Note that raw balance and price measurements aren't covered, since
    * nothing reads them back.
@@ -523,6 +524,7 @@ export class IndexingDatabase extends Dexie {
     const chainIDs = await Promise.all([
       this.customAssets.orderBy("homeNetwork.chainID").uniqueKeys(),
       this.assetsToTrack.orderBy("homeNetwork.chainID").uniqueKeys(),
+      this.getActivityChainIDs(),
     ])
     return new Set(
       chainIDs
@@ -532,13 +534,32 @@ export class IndexingDatabase extends Dexie {
   }
 
   /**
-   * Removes a chain's tracked tokens and custom token metadata, in bounded
-   * batches, and returns the number of rows deleted.
+   * The chains with stored activity. Jumps from one chain's rows to the next
+   * on the [chainID+hash] index, so it takes a read per chain rather than
+   * per row.
+   */
+  private async getActivityChainIDs(): Promise<string[]> {
+    const chainIDs: string[] = []
+    let next = await this.activities.orderBy("[chainID+hash]").first()
+    while (next !== undefined) {
+      chainIDs.push(next.chainID)
+      // oxlint-disable-next-line no-await-in-loop
+      next = await this.activities
+        .where("[chainID+hash]")
+        .above([next.chainID, Dexie.maxKey])
+        .first()
+    }
+    return chainIDs
+  }
+
+  /**
+   * Removes a chain's tracked tokens, custom token metadata and activity, in
+   * bounded batches, and returns the number of rows deleted.
    *
    * A removed network's tokens would otherwise be checked for balances on a
    * chain no provider serves, and loaded back into the wallet's assets.
    *
-   * @param chainID The chain whose tokens to remove.
+   * @param chainID The chain whose data to remove.
    */
   async removeChainData(chainID: string): Promise<number> {
     const customAssets = await deleteInBatches(
@@ -555,7 +576,14 @@ export class IndexingDatabase extends Dexie {
         .equals(chainID)
         .primaryKeys(),
     )
-    return customAssets + assetsToTrack
+    const activities = await deleteInBatches(
+      this.activities,
+      await this.activities
+        .where("[chainID+hash]")
+        .between([chainID, Dexie.minKey], [chainID, Dexie.maxKey])
+        .primaryKeys(),
+    )
+    return customAssets + assetsToTrack + activities
   }
 
   async getRemovedCustomAssetsByNetworks(
