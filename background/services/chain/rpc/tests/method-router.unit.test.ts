@@ -43,9 +43,17 @@ describe("routing precedence", () => {
     // only for namespaces it serves.
     ["alchemy_getTokenBalances", everything, "capability:alchemy_", "managed"],
     ["qn_getTokenMetadata", everything, "capability:qn_", undefined],
-    // Then methods pinned to the managed endpoint.
-    ["eth_getLogs", everything, "managed", undefined],
-    ["eth_estimateGas", everything, "managed", undefined],
+    // Then methods pinned to the managed endpoint, which fall back to the
+    // standard pool unless public endpoints can't serve them.
+    ["eth_getLogs", everything, "managed", "standard"],
+    ["eth_estimateGas", everything, "managed", "standard"],
+    [
+      "eth_sendRawTransaction",
+      { hasManagedEndpoint: true },
+      "managed",
+      "standard",
+    ],
+    ["eth_simulateV1", everything, "managed", "standard"],
     ["eth_subscribe", everything, "managed", undefined],
     // Everything else walks.
     ["eth_call", everything, "standard", undefined],
@@ -93,6 +101,40 @@ describe("routing precedence", () => {
 })
 
 describe("managed endpoint rules", () => {
+  it.each([
+    [OPTIMISM.chainID, "eth_call"],
+    [ARBITRUM_ONE.chainID, "eth_call"],
+    [ETHEREUM.chainID, "eth_estimateGas"],
+    [ETHEREUM.chainID, "eth_getLogs"],
+    [ETHEREUM.chainID, "eth_sendRawTransaction"],
+    [ETHEREUM.chainID, "eth_simulateV1"],
+  ])("on chain %s falls back to standard for %s", (chainID, method) => {
+    expect(route(method, { chainID, hasManagedEndpoint: true })).toEqual({
+      pool: "managed",
+      fallbackPool: "standard",
+    })
+  })
+
+  it.each(["alchemy_getTokenBalances", "eth_subscribe"])(
+    "does not fall back for %s",
+    (method) => {
+      expect(
+        route(method, { hasManagedEndpoint: true }).fallbackPool,
+      ).toBeUndefined()
+    },
+  )
+
+  it("has no managed rule without a managed endpoint", () => {
+    expect(
+      routeRulesFor({
+        chainID: OPTIMISM.chainID,
+        methodSpecificMethods: undefined,
+        capabilityNamespaces: [],
+        hasManagedEndpoint: false,
+      }),
+    ).toEqual([{ pool: "standard" }])
+  })
+
   it.each([
     [OPTIMISM.chainID, "eth_call", "managed"],
     [ARBITRUM_ONE.chainID, "eth_call", "managed"],

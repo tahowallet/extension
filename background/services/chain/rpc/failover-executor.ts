@@ -137,17 +137,41 @@ export default class FailoverExecutor {
       observer.onRequestStarted?.(request, route[0].pool),
     )
 
+    // Pools can share endpoints, such as the managed one, which also leads
+    // the standard walk. A request doesn't ask the same endpoint twice.
+    const tried = new Set<Endpoint>()
     let lastError: unknown = new NoEndpointAvailableError()
     for (const [index, { pool, policy }] of route.entries()) {
+      const next = route[index + 1]
+      if (
+        index > 0 &&
+        pool.endpoints.every((endpoint) => tried.has(endpoint))
+      ) {
+        continue
+      }
+      // A cooling only endpoint is worth a last try only when nothing else
+      // can answer.
+      if (
+        next !== undefined &&
+        onlyEndpointOf(pool) !== undefined &&
+        next.pool
+          .endpointsInTryOrder()
+          .some((endpoint) => !pool.endpoints.includes(endpoint))
+      ) {
+        logger.debug(
+          `chain ${request.chainID}: skipping the ${pool.name} pool for ${request.method} while it cools down; trying the ${next.pool.name} pool.`,
+        )
+        continue
+      }
+
       try {
         // oxlint-disable-next-line no-await-in-loop
-        return await this.sendWithFailover(request, pool, policy, signal)
+        return await this.sendWithFailover(request, pool, policy, signal, tried)
       } catch (error) {
         lastError = error
         if (signal.aborted) {
           break
         }
-        const next = route[index + 1]
         if (next !== undefined) {
           logger.debug(
             `chain ${request.chainID}: ${request.method} failed in the ${pool.name} pool; falling back to the ${next.pool.name} pool.`,
@@ -174,11 +198,15 @@ export default class FailoverExecutor {
     pool: EndpointPool,
     policy: FailurePolicy,
     signal: AbortSignal,
+    tried: Set<Endpoint> = new Set(),
   ): Promise<{ result: unknown; endpoint: Endpoint }> {
     const lastResort = onlyEndpointOf(pool)
     const endpoints =
       lastResort === undefined
-        ? this.#withoutRefusals(pool.endpointsInTryOrder(), request.method)
+        ? this.#withoutRefusals(
+            pool.endpointsInTryOrder().filter((e) => !tried.has(e)),
+            request.method,
+          )
         : [lastResort]
     let lastError: unknown = new NoEndpointAvailableError()
     if (lastResort !== undefined) {
@@ -201,6 +229,7 @@ export default class FailoverExecutor {
         }
 
         this.#lastTried.set(request, endpoint)
+        tried.add(endpoint)
         this.#notify((observer) => observer.onAttempt?.(request, endpoint))
         try {
           // oxlint-disable-next-line no-await-in-loop

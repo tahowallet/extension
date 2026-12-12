@@ -372,6 +372,10 @@ export const endpointMachine = setup({
       after: {
         cooldown: { target: "Probing", actions: "replaceUnopenedSocket" },
       },
+      on: {
+        // A pool's only endpoint still takes a request while it cools down.
+        REQUEST_SUCCEEDED: { target: "Ready", actions: "resetCooldown" },
+      },
     },
     Probing: {
       invoke: [

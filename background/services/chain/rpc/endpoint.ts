@@ -109,6 +109,9 @@ export default class Endpoint {
 
   #status: EndpointStatus = "Unbuilt"
 
+  /** Whether a probe request is in flight while the endpoint cools down. */
+  #probing = false
+
   #stopFollowingSignal: () => void = () => {}
 
   constructor(
@@ -250,7 +253,8 @@ export default class Endpoint {
 
   /**
    * Sends a request, waiting for a WebSocket that is still connecting. A
-   * cooling-down endpoint refuses requests unless they're probes.
+   * cooling-down endpoint refuses requests, except for one probe at a time, so
+   * a struggling backend gets a trickle of requests rather than all of them.
    */
   send(
     method: string,
@@ -261,10 +265,16 @@ export default class Endpoint {
     if (this.#status === "Connecting") {
       return this.whenReady().then(() => this.transport.send(method, params))
     }
-    if (!probe && !this.isAvailable) {
+    if (this.isAvailable) {
+      return transport.send(method, params)
+    }
+    if (!probe || this.#probing) {
       return Promise.reject(new NoEndpointAvailableError())
     }
-    return transport.send(method, params)
+    this.#probing = true
+    return transport.send(method, params).finally(() => {
+      this.#probing = false
+    })
   }
 
   /** Builds the transport if it isn't yet. */
