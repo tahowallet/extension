@@ -5,6 +5,7 @@ import {
   formatLoggedValue,
   Logger,
   MAX_LOG_CHARACTERS,
+  REPEAT_WINDOW_MS,
 } from "../logger"
 
 // The underlying mock storage backing `browser.storage.local`, courtesy of
@@ -163,6 +164,73 @@ describe("Logger", () => {
     // line, so a second, independent Logger reading storage sees it too.
     const stored = await getStoredLevel("warn")
     expect(stored).toContain("a warning message")
+  })
+
+  test("logs a repeated line once a minute, then says how many were held back", async () => {
+    let now = 0
+    const logger = new Logger("TEST", () => now)
+    const logRepeat = () => logger.debug("endpoint is cooling down")
+
+    for (let i = 0; i < 5; i += 1) {
+      logRepeat()
+    }
+    now += REPEAT_WINDOW_MS
+    logRepeat()
+    await advanceTimersAsync(0)
+    await advanceTimersAsync(FLUSH_DEBOUNCE_MS)
+
+    const stored = (await getStoredLevel("debug")) ?? ""
+    expect(stored.match(/endpoint is cooling down/g)).toHaveLength(2)
+    expect(stored).toContain("(and 4 more like this in the previous minute)")
+  })
+
+  test("starts a level's log empty rather than with 'undefined'", async () => {
+    const logger = new Logger("TEST")
+
+    logger.error("first line")
+    await advanceTimersAsync(0)
+
+    expect(await getStoredLevel("error")).toMatch(/^\[/)
+  })
+
+  test("never holds back an error", async () => {
+    const logger = new Logger("TEST")
+
+    logger.error("boom")
+    logger.error("boom")
+    await advanceTimersAsync(0)
+
+    expect((await getStoredLevel("error"))?.match(/boom/g)).toHaveLength(2)
+  })
+
+  test("names a debug line's caller from a short stack", async () => {
+    const logger = new Logger("TEST")
+    function namedCaller() {
+      logger.debug("from a named caller")
+    }
+    // A few frames deep, so a full stack has more to show than a short one.
+    // The calls aren't in tail position, so engines that drop tail call
+    // frames keep these.
+    const nested = (depth: number, log: () => void): number => {
+      if (depth === 0) {
+        log()
+        return 0
+      }
+      return nested(depth - 1, log) + 1
+    }
+
+    nested(5, namedCaller)
+    nested(5, () => logger.warn("with a full stack"))
+    await advanceTimersAsync(0)
+    await advanceTimersAsync(FLUSH_DEBOUNCE_MS)
+
+    const frames = (log: string) =>
+      log.split("\n").filter((line) => /^\s+at /.test(line)).length
+    const debug = (await getStoredLevel("debug")) ?? ""
+    const warn = (await getStoredLevel("warn")) ?? ""
+    expect(debug).toContain("namedCaller")
+    expect(frames(debug)).toBe(1)
+    expect(frames(warn)).toBeGreaterThan(5)
   })
 })
 
