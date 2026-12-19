@@ -545,6 +545,18 @@ export default class NameService extends BaseService<Events> {
     return resolvedRecord
   }
 
+  /**
+   * The last name resolved for an address, even if expired, without a lookup.
+   */
+  cachedNameRecord(
+    addressOnNetwork: AddressOnNetwork,
+  ): ResolvedNameRecord | undefined {
+    const { address, network } = normalizeAddressOnNetwork(addressOnNetwork)
+    return this.cachedResolvedNames[network.family]?.[network.chainID]?.[
+      address
+    ]
+  }
+
   async lookUpName(
     addressOnNetwork: AddressOnNetwork,
     checkCache = true,

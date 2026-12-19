@@ -3,6 +3,7 @@ import { render } from "@testing-library/react"
 import type { RenderOptions } from "@testing-library/react"
 import type { PreloadedState } from "@reduxjs/toolkit"
 import { Provider } from "react-redux"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { RootState } from "@tallyho/tally-background"
 import { initializeStoreForTest, ReduxStoreTypeForTest } from "./store"
 
@@ -21,8 +22,15 @@ export function renderWithProviders(
     ...renderOptions
   }: ExtendedRenderOptions = {},
 ) {
+  const queryClient = new QueryClient()
   function Wrapper({ children }: PropsWithChildren<{}>): JSX.Element {
-    return <Provider store={store}>{children}</Provider>
+    return (
+      <Provider store={store}>
+        <QueryClientProvider client={queryClient}>
+          {children}
+        </QueryClientProvider>
+      </Provider>
+    )
   }
   return { store, ...render(ui, { wrapper: Wrapper, ...renderOptions }) }
 }

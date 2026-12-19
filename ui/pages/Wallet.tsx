@@ -4,6 +4,7 @@ import isBetween from "dayjs/plugin/isBetween"
 
 import {
   selectCampaigns,
+  selectCurrentAccount,
   selectCurrentAccountActivities,
   selectCurrentAccountBalances,
   selectCurrentNetwork,
@@ -52,6 +53,7 @@ export default function Wallet(): ReactElement {
   const accountData = useBackgroundSelector(selectCurrentAccountBalances)
   const claimState = useBackgroundSelector((state) => state.claim)
   const selectedNetwork = useBackgroundSelector(selectCurrentNetwork)
+  const selectedAccount = useBackgroundSelector(selectCurrentAccount)
   const showUnverifiedAssets = useBackgroundSelector(selectShowUnverifiedAssets)
   const activeCampaigns = useBackgroundSelector(selectCampaigns)
 
@@ -217,7 +219,10 @@ export default function Wallet(): ReactElement {
               (NETWORKS_SUPPORTING_NFTS.has(selectedNetwork.chainID)
                 ? 2
                 : 1) && (
-              <WalletActivityList activities={currentAccountActivities ?? []} />
+              <WalletActivityList
+                activities={currentAccountActivities ?? []}
+                pagedFor={selectedAccount}
+              />
             )}
           </div>
         </div>

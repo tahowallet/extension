@@ -302,6 +302,7 @@ export function enrichTransactionWithReceipt(
       (gasUsed === transaction.gasLimit ? 0 : 1),
     blockHash: receipt.blockHash,
     blockHeight: receipt.blockNumber,
+    transactionIndex: receipt.transactionIndex,
   }
 }
 

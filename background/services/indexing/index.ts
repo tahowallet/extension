@@ -1,8 +1,15 @@
 import logger from "../../lib/logger"
 import type { HexString } from "../../types"
 import { AnyEVMTransaction, EVMNetwork, sameNetwork } from "../../networks"
-import { transactionParticipants } from "../../lib/erc20"
+import { mentionsAddress, transactionParticipants } from "../../lib/erc20"
 import type { Transaction } from "../chain/db"
+import {
+  ACTIVITY_PAGE_SIZE,
+  type ActivityCursor,
+  type StoredActivity,
+  buildStoredActivities,
+  isShownActivity,
+} from "../../redux-slices/utils/activities-utils"
 import type { AccountBalance, AddressOnNetwork } from "../../accounts"
 import {
   AnyAsset,
@@ -74,6 +81,27 @@ const BALANCE_REFRESH_ACTIVE_ACCOUNTS_MINS = 1
  */
 const BALANCE_REFRESH_ALL_ACCOUNTS_MINS = 60
 
+/** Stored transactions built into activities in one go. */
+const ACTIVITY_BACKFILL_BATCH = 200
+
+/** How long one run of the activity backfill keeps going. */
+const ACTIVITY_BACKFILL_BUDGET_MS = 5_000
+
+/** Activities checked for a missing transaction index in one run. */
+const TRANSACTION_INDEX_CHECKS = 200
+
+/** Receipts looked up for a transaction index in one run. */
+const TRANSACTION_INDEX_LOOKUPS = 20
+
+/**
+ * The newest page of each account's activity, and the transactions that
+ * aren't mined: pending and dropped.
+ */
+export type FirstActivityPages = {
+  pages: { account: AddressOnNetwork; activities: StoredActivity[] }[]
+  unmined: Transaction[]
+}
+
 interface Events extends ServiceLifecycleEvents {
   accountsWithBalances: {
     /**
@@ -105,19 +133,15 @@ interface Events extends ServiceLifecycleEvents {
   }
   refreshAsset: SmartContractFungibleAsset
   removeAssetData: SmartContractFungibleAsset
-  /**
-   * Saved transactions to show as activity at startup, each with the
-   * normalized addresses it's activity for.
-   */
-  initializeActivities: {
-    transactions: { transaction: Transaction; forAccounts: string[] }[]
-    accounts: AddressOnNetwork[]
-  }
-  /** A newly tracked account's saved transactions that are its activity. */
-  initializeActivitiesForAccount: {
-    transactions: Transaction[]
-    account: AddressOnNetwork
-  }
+  /** Without pages while activities are still being built. */
+  initializeActivities: { accounts: AddressOnNetwork[] } & (
+    | FirstActivityPages
+    | { pages?: undefined }
+  )
+  /** Activities have been built from the transactions stored before them. */
+  activitiesBuilt: { accounts: AddressOnNetwork[] } & FirstActivityPages
+  /** A newly tracked account's first page of activity. */
+  initializeActivitiesForAccount: FirstActivityPages
 }
 
 function allowVerifyAssetByManualImport(
@@ -208,6 +232,15 @@ export default class IndexingService extends BaseService<Events> {
     private chainService: ChainService,
   ) {
     super({
+      activityBackfill: {
+        schedule: {
+          periodInMinutes: 1,
+        },
+        handler: () => {
+          void this.continueActivityBackfill()
+        },
+        runAtStart: false,
+      },
       balanceActiveAccounts: {
         schedule: {
           periodInMinutes: BALANCE_REFRESH_ACTIVE_ACCOUNTS_MINS,
@@ -239,40 +272,42 @@ export default class IndexingService extends BaseService<Events> {
       },
     })
 
-    // The chain service emits saved transactions while it starts, which can
-    // be before this service starts.
-    this.chainService.emitter.on(
-      "initializeActivities",
-      async ({ transactions, accounts }) => {
-        await this.assetsReady()
-        this.emitter.emit("initializeActivities", {
-          accounts,
-          transactions: transactions.map((transaction) => ({
-            transaction,
-            forAccounts: [...this.trustedTransactionParticipants(transaction)],
-          })),
-        })
-      },
-    )
-    this.chainService.emitter.on(
-      "initializeActivitiesForAccount",
-      async ({ transactions, account }) => {
-        await this.assetsReady()
-        const address = normalizeEVMAddress(account.address)
-        this.emitter.emit("initializeActivitiesForAccount", {
-          account,
-          transactions: transactions.filter((transaction) =>
-            this.trustedTransactionParticipants(transaction).has(address),
-          ),
-        })
-      },
-    )
+    // Subscribed here, since the chain service can start before this one.
+    this.chainService.emitter.on("serviceStarted", async () => {
+      await this.assetsReady()
+      const accounts = await this.chainService.getAccountsToTrack()
+      const { done } = await this.db.getActivityBackfill()
+      this.emitter.emit(
+        "initializeActivities",
+        done
+          ? { accounts, ...(await this.readFirstActivityPages(accounts)) }
+          : { accounts },
+      )
+    })
+    this.chainService.emitter.on("newAccountToTrack", async (account) => {
+      await this.assetsReady()
+      await this.buildSavedActivities(account)
+      this.emitter.emit(
+        "initializeActivitiesForAccount",
+        await this.readFirstActivityPages([account]),
+      )
+    })
+    this.chainService.emitter.on("transaction", async ({ transaction }) => {
+      if (transaction.blockHeight === null) {
+        return
+      }
+      await this.assetsReady()
+      await this.saveActivities(transaction, [
+        ...this.trustedTransactionParticipants(transaction),
+      ])
+    })
   }
 
   override async internalStartService(): Promise<void> {
     await super.internalStartService()
 
     this.connectChainServiceEvents()
+    void this.continueActivityBackfill()
 
     // Kick off token list fetching in the background
     const tokenListLoad = this.fetchAndCacheTokenLists()
@@ -493,6 +528,266 @@ export default class IndexingService extends BaseService<Events> {
     return transactionParticipants(transaction, ({ contractAddress }) =>
       this.trustsToken(transaction.network, contractAddress),
     )
+  }
+
+  /**
+   * Stores a mined transaction's activity for whichever of the addresses are
+   * tracked on its network. Failures are logged.
+   */
+  async saveActivities(
+    transaction: AnyEVMTransaction,
+    addresses: string[],
+  ): Promise<void> {
+    try {
+      await this.assetsReady()
+      const wanted = new Set(addresses.map(normalizeEVMAddress))
+      const accounts = (await this.chainService.getAccountsToTrack())
+        .filter(
+          ({ address, network }) =>
+            network.chainID === transaction.network.chainID &&
+            wanted.has(normalizeEVMAddress(address)),
+        )
+        .map(({ address }) => normalizeEVMAddress(address))
+      await this.db.putActivities(
+        buildStoredActivities(transaction, accounts, ({ contractAddress }) =>
+          this.trustsToken(transaction.network, contractAddress),
+        ),
+      )
+    } catch (error) {
+      logger.error(`Couldn't store activity for ${transaction.hash}`, error)
+    }
+  }
+
+  /**
+   * Up to `limit` of an account's activities below `before`, newest first,
+   * leaving out those it's in only through tokens that aren't trusted now.
+   */
+  async getActivityPage(
+    address: HexString,
+    network: EVMNetwork,
+    before: ActivityCursor | undefined,
+    limit: number,
+  ): Promise<StoredActivity[]> {
+    const shown: StoredActivity[] = []
+    let cursor = before
+    while (shown.length < limit) {
+      // oxlint-disable-next-line no-await-in-loop
+      const stored = await this.db.getActivityPage(
+        normalizeEVMAddress(address),
+        network.chainID,
+        cursor,
+        limit,
+      )
+      shown.push(
+        ...stored.filter((activity) =>
+          isShownActivity(activity, (contractAddress) =>
+            this.trustsToken(network, contractAddress),
+          ),
+        ),
+      )
+      const last = stored.at(-1)
+      if (last === undefined || stored.length < limit) {
+        break
+      }
+      cursor = { position: last.position, hash: last.hash }
+    }
+    return shown.slice(0, limit)
+  }
+
+  async getStoredActivity(
+    address: HexString,
+    chainID: string,
+    hash: HexString,
+  ): Promise<StoredActivity | undefined> {
+    return this.db.getStoredActivity(
+      normalizeEVMAddress(address),
+      chainID,
+      hash,
+    )
+  }
+
+  /** The first page of each account's activity, and unmined transactions. */
+  private async readFirstActivityPages(
+    accounts: AddressOnNetwork[],
+  ): Promise<FirstActivityPages> {
+    const pages = await Promise.all(
+      accounts.map(async (account) => ({
+        account,
+        activities: await this.getActivityPage(
+          account.address,
+          account.network,
+          undefined,
+          ACTIVITY_PAGE_SIZE,
+        ),
+      })),
+    )
+    const networks = [
+      ...new Map(
+        accounts.map(({ network }) => [network.chainID, network]),
+      ).values(),
+    ]
+    return {
+      pages,
+      unmined: await this.chainService.getUnminedTransactions(networks),
+    }
+  }
+
+  /** Builds a newly tracked account's activity from saved transactions. */
+  private async buildSavedActivities(account: AddressOnNetwork): Promise<void> {
+    const address = normalizeEVMAddress(account.address)
+    const transactions =
+      await this.chainService.getSavedTransactionsMentioning(account)
+    await this.db.putActivities(
+      transactions
+        .filter((transaction) =>
+          this.trustedTransactionParticipants(transaction).has(address),
+        )
+        .flatMap((transaction) =>
+          buildStoredActivities(transaction, [address], ({ contractAddress }) =>
+            this.trustsToken(transaction.network, contractAddress),
+          ),
+        ),
+    )
+  }
+
+  #activityBackfill: Promise<void> | undefined
+
+  /**
+   * Builds activities from transactions stored before activities were, then
+   * looks up missing transaction indices. Concurrent calls share a run.
+   */
+  continueActivityBackfill(): Promise<void> {
+    this.#activityBackfill ??= this.runActivityBackfill().finally(() => {
+      this.#activityBackfill = undefined
+    })
+    return this.#activityBackfill
+  }
+
+  private async runActivityBackfill(): Promise<void> {
+    try {
+      await this.assetsReady()
+      let backfill = await this.db.getActivityBackfill()
+      if (backfill.done) {
+        await this.lookUpTransactionIndexes()
+        return
+      }
+
+      const accounts = await this.chainService.getAccountsToTrack()
+      const deadline = Date.now() + ACTIVITY_BACKFILL_BUDGET_MS
+      while (!backfill.done && Date.now() < deadline) {
+        // oxlint-disable-next-line no-await-in-loop
+        const transactions = await this.chainService.getTransactionsAfter(
+          backfill.after,
+          ACTIVITY_BACKFILL_BATCH,
+        )
+        // oxlint-disable-next-line no-await-in-loop
+        await this.db.putActivities(
+          transactions.flatMap((transaction) => {
+            const mentioned = accounts.filter(
+              ({ address, network }) =>
+                network.chainID === transaction.network.chainID &&
+                mentionsAddress(transaction, address),
+            )
+            if (mentioned.length === 0) {
+              return []
+            }
+            const participants =
+              this.trustedTransactionParticipants(transaction)
+            return buildStoredActivities(
+              transaction,
+              mentioned
+                .filter(({ address }) =>
+                  participants.has(normalizeEVMAddress(address)),
+                )
+                .map(({ address }) => address),
+              ({ contractAddress }) =>
+                this.trustsToken(transaction.network, contractAddress),
+            )
+          }),
+        )
+        const last = transactions.at(-1)
+        backfill = {
+          id: "transactions",
+          after:
+            last === undefined
+              ? backfill.after
+              : [last.hash, last.network.name],
+          done: transactions.length < ACTIVITY_BACKFILL_BATCH,
+        }
+        // oxlint-disable-next-line no-await-in-loop
+        await this.db.putActivityBackfill(backfill)
+      }
+      if (backfill.done) {
+        const built = await this.chainService.getAccountsToTrack()
+        this.emitter.emit("activitiesBuilt", {
+          accounts: built,
+          ...(await this.readFirstActivityPages(built)),
+        })
+      }
+    } catch (error) {
+      logger.error("Couldn't build activities from stored transactions", error)
+    }
+  }
+
+  /**
+   * Looks up transaction indices only where they break a tie between an
+   * account's activities in the same block.
+   */
+  private async lookUpTransactionIndexes(): Promise<void> {
+    const activities = await this.db.getActivitiesNeedingTransactionIndex(
+      TRANSACTION_INDEX_CHECKS,
+    )
+    const networks = this.chainService.getSupportedNetworks()
+    let lookups = 0
+    // One at a time, to keep to a trickle of receipt lookups.
+    for (const activity of activities) {
+      const network = networks.find(
+        ({ chainID }) => chainID === activity.chainID,
+      )
+      if (network === undefined) {
+        continue
+      }
+      // oxlint-disable-next-line no-await-in-loop
+      if (!(await this.db.sharesBlock(activity))) {
+        // oxlint-disable-next-line no-await-in-loop
+        await this.db.setTransactionIndex(
+          activity.chainID,
+          activity.hash,
+          undefined,
+        )
+        continue
+      }
+      if (
+        lookups >= TRANSACTION_INDEX_LOOKUPS ||
+        !this.chainService.canLookUpReceipts(network)
+      ) {
+        continue
+      }
+      lookups += 1
+      try {
+        // oxlint-disable-next-line no-await-in-loop
+        const transactionIndex = await this.chainService.lookUpTransactionIndex(
+          network,
+          activity.hash,
+        )
+        // oxlint-disable-next-line no-await-in-loop
+        await this.db.setTransactionIndex(
+          activity.chainID,
+          activity.hash,
+          transactionIndex,
+        )
+      } catch (error) {
+        logger.warn(
+          `Couldn't look up the receipt of ${activity.hash} on chain ${network.chainID}`,
+          error,
+        )
+      }
+    }
+  }
+
+  /** Deletes an account's stored activity. */
+  async removeActivitiesFor(address: HexString): Promise<void> {
+    await this.db.deleteActivitiesFor(normalizeEVMAddress(address))
   }
 
   /* *****************

@@ -15,6 +15,8 @@ import {
 
 import { Store } from "webext-redux"
 import { Provider } from "react-redux"
+import { QueryClientProvider } from "@tanstack/react-query"
+import queryClient from "../utils/query-client"
 import { TransitionGroup, CSSTransition } from "react-transition-group"
 import { isAllowedQueryParamPage } from "@tallyho/provider-bridge-shared"
 import { runtime } from "webextension-polyfill"
@@ -303,8 +305,10 @@ export function Main(): ReactElement {
 export default function Popup({ store }: { store: Store }): ReactElement {
   return (
     <Provider store={store}>
-      <ThemeSync />
-      <Main />
+      <QueryClientProvider client={queryClient}>
+        <ThemeSync />
+        <Main />
+      </QueryClientProvider>
     </Provider>
   )
 }

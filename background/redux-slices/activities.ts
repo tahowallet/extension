@@ -4,24 +4,30 @@
 
 import { createSlice } from "@reduxjs/toolkit"
 import type { AddressOnNetwork } from "../accounts"
-import { normalizeAddressOnNetwork, normalizeEVMAddress } from "../lib/utils"
+import {
+  normalizeAddressOnNetwork,
+  normalizeEVMAddress,
+  sameEVMAddress,
+} from "../lib/utils"
 import { Transaction } from "../services/chain/db"
 import type { EnrichedEVMTransaction } from "../services/enrichment"
 import type { HexString } from "../types"
 import { createBackgroundAsyncThunk } from "./utils"
 import { chainIsDroppedBy, setEVMNetworks } from "./utils/network-list"
 import {
+  ACTIVITY_PAGE_SIZE,
   sortActivities,
   getActivity,
   INFINITE_VALUE,
 } from "./utils/activities-utils"
 import type {
   Activity,
+  ActivityCursor,
   ActivityDetail,
   ActivityDetails,
 } from "./utils/activities-utils"
 
-export type { Activity, ActivityDetail, ActivityDetails }
+export type { Activity, ActivityCursor, ActivityDetail, ActivityDetails }
 export { INFINITE_VALUE }
 export type Activities = {
   [address: string]: {
@@ -33,11 +39,36 @@ type ActivitiesState = {
   activities: Activities
 }
 
-const ACTIVITIES_MAX_COUNT = 25
-
 const cleanActivitiesArray = (activitiesArray: Activity[] = []) => {
   activitiesArray.sort(sortActivities)
-  activitiesArray.splice(ACTIVITIES_MAX_COUNT)
+  activitiesArray.splice(ACTIVITY_PAGE_SIZE)
+}
+
+/** The first page of each account's activity, with its unmined ones. */
+export type ActivityPages = {
+  pages: { account: AddressOnNetwork; activities: Activity[] }[]
+  unmined: Transaction[]
+}
+
+const setFirstPages = (
+  activities: Activities,
+  { pages, unmined }: ActivityPages,
+) => {
+  pages.forEach(({ account, activities: page }) => {
+    const { address, network } = normalizeAddressOnNetwork(account)
+    const unminedActivities = unmined
+      .filter(
+        (transaction) =>
+          transaction.network.chainID === network.chainID &&
+          (sameEVMAddress(transaction.from, address) ||
+            sameEVMAddress(transaction.to, address)),
+      )
+      .map((transaction) => getActivity(transaction, address))
+
+    activities[address] ??= {}
+    activities[address][network.chainID] = [...unminedActivities, ...page]
+    cleanActivitiesArray(activities[address][network.chainID])
+  })
 }
 
 const addActivityToState =
@@ -72,88 +103,20 @@ const activitiesSlice = createSlice({
   name: "activities",
   initialState,
   reducers: {
+    /** Replaces every account's activity with its first page. */
     initializeActivities: (
       immerState,
-      {
-        payload: { transactions, accounts },
-      }: {
-        payload: {
-          /** Each transaction, with the normalized addresses it's activity for. */
-          transactions: { transaction: Transaction; forAccounts: string[] }[]
-          accounts: AddressOnNetwork[]
-        }
-      },
+      { payload }: { payload: ActivityPages },
     ) => {
-      const activities: {
-        [address: string]: {
-          [chainID: string]: Activity[]
-        }
-      } = {}
-
-      const { activities: existingActivities } = immerState
-
-      const addActivity = addActivityToState(activities)
-
-      const normalizedAccounts = accounts.map((account) =>
-        normalizeAddressOnNetwork(account),
-      )
-
-      // Add transactions
-      transactions.forEach(({ transaction, forAccounts }) => {
-        const { network } = transaction
-
-        const trackedAccounts = normalizedAccounts.filter(
-          ({ address, network: activeNetwork }) =>
-            network.chainID === activeNetwork.chainID &&
-            forAccounts.includes(address),
-        )
-
-        trackedAccounts.forEach(({ address, network: { chainID } }) => {
-          const accountData = existingActivities?.[address]?.[chainID] ?? []
-          const activityExists = accountData.find(
-            ({ hash }) => hash === transaction.hash,
-          )
-
-          // if activity transaction has finalized, reuse existing data
-          if (activityExists && activityExists.blockHeight) {
-            activities[address] ??= {}
-            activities[address][chainID] ??= []
-            activities[address][chainID].push(activityExists)
-          } else {
-            addActivity(address, chainID, transaction)
-          }
-        })
-      })
-
-      // Sort and reduce # of transactions
-      normalizedAccounts.forEach(({ address, network }) =>
-        cleanActivitiesArray(activities[address]?.[network.chainID]),
-      )
-
+      const activities: Activities = {}
+      setFirstPages(activities, payload)
       immerState.activities = activities
     },
     initializeActivitiesForAccount: (
       immerState,
-      {
-        payload: { transactions, account },
-      }: {
-        payload: { transactions: Transaction[]; account: AddressOnNetwork }
-      },
+      { payload }: { payload: ActivityPages },
     ) => {
-      const {
-        address,
-        network: { chainID },
-      } = account
-      transactions.forEach((transaction) =>
-        addActivityToState(immerState.activities)(
-          address,
-          chainID,
-          transaction,
-        ),
-      )
-      cleanActivitiesArray(
-        immerState.activities[normalizeEVMAddress(address)]?.[chainID],
-      )
+      setFirstPages(immerState.activities, payload)
     },
     removeActivities: (
       immerState,
@@ -204,6 +167,18 @@ export const {
 } = activitiesSlice.actions
 
 export default activitiesSlice.reducer
+
+/** A page of an account's activity below `before`. */
+export const fetchActivityPage = createBackgroundAsyncThunk(
+  "activities/fetchActivityPage",
+  async (
+    {
+      addressOnNetwork,
+      before,
+    }: { addressOnNetwork: AddressOnNetwork; before: ActivityCursor },
+    { extra: { main } },
+  ) => main.getActivityPage(addressOnNetwork, before),
+)
 
 export const fetchSelectedActivityDetails = createBackgroundAsyncThunk(
   "activities/fetchSelectedActivityDetails",
