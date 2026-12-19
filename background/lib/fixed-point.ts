@@ -228,9 +228,12 @@ export function fromFixedPoint(
   fixedPointDecimals: number,
   desiredDecimals: number,
 ): number {
+  // Only drop digits when the fixed point number tracks more decimals than
+  // desired; otherwise the amount is already at or below the desired precision
+  // and must be left untouched.
   const fixedPointDesiredDecimalsAmount =
     fixedPoint /
-    10n ** BigInt(Math.max(1, fixedPointDecimals - desiredDecimals))
+    10n ** BigInt(Math.max(0, fixedPointDecimals - desiredDecimals))
 
   return (
     Number(fixedPointDesiredDecimalsAmount) /
