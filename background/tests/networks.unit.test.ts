@@ -1,5 +1,10 @@
-import { ETHEREUM, POLYGON, ROOTSTOCK } from "../constants"
-import { Network, sameAddressFormat, toHexChainID } from "../networks"
+import { AVALANCHE, ETHEREUM, POLYGON, ROOTSTOCK } from "../constants"
+import {
+  Network,
+  getGasUnit,
+  sameAddressFormat,
+  toHexChainID,
+} from "../networks"
 
 describe("Networks", () => {
   describe("toHexchainID", () => {
@@ -24,6 +29,17 @@ describe("Networks", () => {
 
       expect(sameAddressFormat(ETHEREUM, otherFamilyNetwork)).toBe(false)
       expect(sameAddressFormat(otherFamilyNetwork, ETHEREUM)).toBe(false)
+    })
+  })
+
+  describe("getGasUnit", () => {
+    it("should default to Gwei", () => {
+      expect(getGasUnit(ETHEREUM)).toBe("Gwei")
+      expect(getGasUnit(POLYGON)).toBe("Gwei")
+    })
+
+    it("should use the base asset's gas unit when it has one", () => {
+      expect(getGasUnit(AVALANCHE)).toBe("nAVAX")
     })
   })
 })

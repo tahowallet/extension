@@ -245,7 +245,7 @@
   "networkFees": {
     "unknownFee": "Unknown",
     "toBeDetermined": "TBD",
-    "settingsTitle": "Network fees (Gwei)",
+    "settingsTitle": "Network fees ({{unit}})",
     "gasLimit": "Gas limit",
     "settingsDisabledOne": "Chain doesn't support",
     "settingsDisabledTwo": "gas settings",

@@ -24,6 +24,7 @@ import {
 } from "@tallyho/tally-background/constants"
 import {
   EVMNetwork,
+  getGasUnit,
   isEIP1559EnrichedTransactionRequest,
   isEIP1559TransactionRequest,
 } from "@tallyho/tally-background/networks"
@@ -168,7 +169,7 @@ export default function FeeSettingsText({
       ? transactionData.estimatedRollupFee
       : 0n
 
-  const gweiValue = `${estimatedGweiAmount} Gwei`
+  const gweiValue = `${estimatedGweiAmount} ${getGasUnit(currentNetwork)}`
   const dollarValue = getFeeDollarValue(
     mainCurrencyPricePoint,
     gasLimit,

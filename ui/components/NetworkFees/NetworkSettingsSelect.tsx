@@ -1,5 +1,5 @@
 import React, { ReactElement, useCallback, useEffect, useState } from "react"
-import { BlockEstimate } from "@tallyho/tally-background/networks"
+import { BlockEstimate, getGasUnit } from "@tallyho/tally-background/networks"
 import { ESTIMATED_FEE_MULTIPLIERS } from "@tallyho/tally-background/constants/network-fees"
 import {
   EstimatedFeesPerGas,
@@ -12,6 +12,7 @@ import {
 
 import { weiToGwei } from "@tallyho/tally-background/lib/utils"
 import { ETH } from "@tallyho/tally-background/constants"
+import { selectCurrentNetwork } from "@tallyho/tally-background/redux-slices/selectors"
 import { PricePoint } from "@tallyho/tally-background/assets"
 import { enrichAssetAmountWithMainCurrencyValues } from "@tallyho/tally-background/redux-slices/utils/asset-utils"
 import {
@@ -109,6 +110,8 @@ export default function NetworkSettingsSelect({
   )
 
   const transactionDetails = useBackgroundSelector(selectTransactionData)
+  const selectedNetwork = useBackgroundSelector(selectCurrentNetwork)
+  const gasUnit = getGasUnit(transactionDetails?.network ?? selectedNetwork)
 
   const mainCurrencyPricePoint = useBackgroundSelector(
     selectTransactionMainCurrencyPricePoint,
@@ -228,7 +231,7 @@ export default function NetworkSettingsSelect({
   return (
     <div className="fees standard_width">
       <span className="settings_label network_fee_label">
-        {t("networkFees.settingsTitle")}
+        {t("networkFees.settingsTitle", { unit: gasUnit })}
       </span>
       {gasOptions.map((option, i) =>
         option.type === "custom" ? (
@@ -295,7 +298,7 @@ export default function NetworkSettingsSelect({
           <div className="max_fee">
             <span className="max_label">{t("networkFees.totalMax")}</span>
             <div className="price ellipsis">
-              {gasOptions?.[activeFeeIndex]?.maxGwei} {t("shared.gwei")}
+              {gasOptions?.[activeFeeIndex]?.maxGwei} {gasUnit}
             </div>
           </div>
         </div>
