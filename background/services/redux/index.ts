@@ -2070,8 +2070,12 @@ export default class ReduxService extends BaseService<never> {
       },
     )
 
-    uiSliceEmitter.on("deleteAnalyticsData", () => {
-      this.analyticsService.removeAnalyticsData()
+    uiSliceEmitter.on("deleteAnalyticsData", async () => {
+      try {
+        await this.analyticsService.removeAnalyticsData()
+      } catch (error) {
+        logger.error("Requesting analytics data deletion failed:", error)
+      }
     })
 
     uiSliceEmitter.on("sendEvent", (event) => {

@@ -11,9 +11,8 @@ import {
 } from "./db"
 import {
   AnalyticsEvent,
-  deletePerson,
-  getPersonId,
   OneTimeAnalyticsEvent,
+  requestPersonDeletion,
   sendPosthogEvent,
 } from "../../lib/posthog"
 import PreferenceService from "../preferences"
@@ -436,14 +435,16 @@ export default class AnalyticsService extends BaseService<Events> {
     })
   }
 
+  /**
+   * Sends PostHog a request to delete the events recorded under this
+   * install's analytics UUID, then starts a new UUID so later events are not
+   * linked to the deleted ones. Throws when the request fails, and keeps the
+   * old UUID in that case so a retry sends the request for the same person.
+   */
   async removeAnalyticsData(): Promise<void> {
-    try {
-      const { uuid } = await this.getOrCreateAnalyticsUUID()
-      const id = await getPersonId(uuid)
-      deletePerson(id)
-    } catch (e) {
-      logger.error("Deleting Analytics Data Failed ", e)
-    }
+    const { uuid } = await this.getOrCreateAnalyticsUUID()
+    await requestPersonDeletion(uuid)
+    await this.db.setAnalyticsUUID(uuidv4())
   }
 
   private async trackSigningEvent(
