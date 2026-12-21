@@ -799,6 +799,8 @@
     "confirmButtonLabel": "Sign",
     "unsavedChangesTooltip": "You have unsaved changed",
     "networkUnreachableTooltip": "Taho can't reach this network right now, so fees and the account's transaction count can't be confirmed.",
+    "signInDomainMismatchTooltip": "This sign-in message is for a different site than the one that sent it.",
+    "signInDomainMismatch": "This message signs you in to {{domain}}, but {{origin}} sent it. Signing it could give {{origin}} access to your account on {{domain}}.",
     "useFlashbots": "Use Flashbots RPC for this transaction",
     "spendApproval": {
       "title": "Approve asset spend",
