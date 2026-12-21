@@ -1,6 +1,6 @@
 import { createSlice } from "@reduxjs/toolkit"
 import Emittery from "emittery"
-import { ARBITRUM_ONE, FORK, OPTIMISM } from "../constants"
+import { FORK, OPTIMISM, ROOTSTOCK } from "../constants"
 import {
   EXPRESS,
   INSTANT,
@@ -223,14 +223,23 @@ const transactionSlice = createSlice({
           transactionRequest.maxPriorityFeePerGas
       }
 
+      // On legacy-fee networks the fee line shows the gas price of the
+      // selected fee option, so the request carries that price too. A site's
+      // own gasPrice would otherwise be signed while the prompt showed the
+      // wallet's estimate. Rootstock keeps the site's price, which its fee
+      // line shows.
       if (
         !isEIP1559TransactionRequest(transactionRequest) &&
         !isEIP1559TransactionRequest(newState.transactionRequest) &&
-        chainID === ARBITRUM_ONE.chainID
+        chainID !== ROOTSTOCK.chainID
       ) {
+        const selectedGasPrice =
+          feeType === NetworkFeeTypeChosen.Custom
+            ? state.customFeesPerGas?.price
+            : state.estimatedFeesPerGas?.[chainID]?.[feeType]?.price
+
         newState.transactionRequest.gasPrice =
-          state.estimatedFeesPerGas?.[chainID]?.[feeType]?.price ??
-          transactionRequest.gasPrice
+          selectedGasPrice ?? transactionRequest.gasPrice
       }
 
       return newState
