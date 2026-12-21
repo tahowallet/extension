@@ -484,7 +484,15 @@ export default class InternalSignerService extends BaseService<Events> {
 
       return address
     } catch (error) {
-      logger.error("Signer import failed:", error)
+      // The error's message can contain the pasted private key, phrase or
+      // JSON file, because some parse errors print the value they could not
+      // parse. Logs are stored and exported in clear, so only the import type
+      // and the error's name go into the log.
+      logger.error(
+        "Signer import failed:",
+        signerMetadata.type,
+        error instanceof Error ? error.name : typeof error,
+      )
       return null
     }
   }
