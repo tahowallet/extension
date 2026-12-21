@@ -3,6 +3,7 @@ import React, { ReactElement } from "react"
 import { SignerFrameProps } from ".."
 import { useBackgroundDispatch } from "../../../../hooks"
 import SharedButton from "../../../Shared/SharedButton"
+import SigningRequestOrigin from "../../SigningRequestOrigin"
 
 export default function SignerReadOnlyFrame<T extends SignOperationType>({
   children,
@@ -14,6 +15,7 @@ export default function SignerReadOnlyFrame<T extends SignOperationType>({
     <>
       <div className="signature-details">{children}</div>
       <footer>
+        <SigningRequestOrigin />
         <SharedButton
           size="large"
           type="secondary"

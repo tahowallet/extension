@@ -1,5 +1,6 @@
 import React, { ReactElement } from "react"
 import { useTranslation } from "react-i18next"
+import SigningRequestOrigin from "../SigningRequestOrigin"
 import TransactionButton from "./TransactionButton"
 import useShouldBlockSigning from "./useShouldBlockSigning"
 
@@ -24,6 +25,7 @@ export default function SignerBaseFrame({
     <>
       <div className="signature-details">{children}</div>
       <footer>
+        <SigningRequestOrigin />
         <TransactionButton
           id="reject"
           size="large"

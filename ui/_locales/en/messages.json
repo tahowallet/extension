@@ -781,6 +781,7 @@
     "noSigning": "Read-only accounts cannot sign",
     "contractCreation": "Contract creation",
     "unknownNetwork": "Unknown Network",
+    "requestFrom": "Request from",
     "detailPanelName": "Details",
     "rawDataPanelName": "Raw data",
     "simulationHeading": "Simulation",

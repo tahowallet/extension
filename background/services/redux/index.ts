@@ -126,6 +126,7 @@ import {
   signingSliceEmitter,
   typedDataRequest,
   signDataRequest,
+  setSigningRequestOrigin,
 } from "../../redux-slices/signing"
 
 import {
@@ -1248,7 +1249,7 @@ export default class ReduxService extends BaseService<never> {
   async connectInternalEthereumProviderService(): Promise<void> {
     this.internalEthereumProviderService.emitter.on(
       "transactionSignatureRequest",
-      async ({ payload, resolver, rejecter }) => {
+      async ({ payload, origin, resolver, rejecter }) => {
         if (!this.startSigningRequest()) {
           rejecter()
           return
@@ -1259,6 +1260,7 @@ export default class ReduxService extends BaseService<never> {
         const clear = () => {
           isSettled = true
           this.isSigningRequestOpen = false
+          this.store.dispatch(setSigningRequestOrigin(undefined))
           // Mutual dependency to handleAndClear.
           // oxlint-disable-next-line @typescript-eslint/no-use-before-define
           this.signingService.emitter.off("signingTxResponse", handleAndClear)
@@ -1312,6 +1314,11 @@ export default class ReduxService extends BaseService<never> {
         }
 
         this.store.dispatch(
+          setSigningRequestOrigin(
+            origin === TAHO_INTERNAL_ORIGIN ? undefined : origin,
+          ),
+        )
+        this.store.dispatch(
           clearTransactionState(TransactionConstructionStatus.Pending),
         )
         this.store.dispatch(updateTransactionData(payload))
@@ -1321,10 +1328,12 @@ export default class ReduxService extends BaseService<never> {
       "signTypedDataRequest",
       async ({
         payload,
+        origin,
         resolver,
         rejecter,
       }: {
         payload: SignTypedDataRequest
+        origin: string
         resolver: (result: string | PromiseLike<string>) => void
         rejecter: () => void
       }) => {
@@ -1338,6 +1347,7 @@ export default class ReduxService extends BaseService<never> {
         const clear = () => {
           isSettled = true
           this.isSigningRequestOpen = false
+          this.store.dispatch(setSigningRequestOrigin(undefined))
           this.signingService.emitter.off(
             "signingDataResponse",
             // Mutual dependency to handleAndClear.
@@ -1394,6 +1404,11 @@ export default class ReduxService extends BaseService<never> {
           return
         }
 
+        this.store.dispatch(
+          setSigningRequestOrigin(
+            origin === TAHO_INTERNAL_ORIGIN ? undefined : origin,
+          ),
+        )
         this.store.dispatch(typedDataRequest(enrichedSignTypedDataRequest))
       },
     )
@@ -1401,10 +1416,12 @@ export default class ReduxService extends BaseService<never> {
       "signDataRequest",
       async ({
         payload,
+        origin,
         resolver,
         rejecter,
       }: {
         payload: MessageSigningRequest
+        origin: string
         resolver: (result: string | PromiseLike<string>) => void
         rejecter: () => void
       }) => {
@@ -1418,6 +1435,7 @@ export default class ReduxService extends BaseService<never> {
         const clear = () => {
           isSettled = true
           this.isSigningRequestOpen = false
+          this.store.dispatch(setSigningRequestOrigin(undefined))
           this.signingService.emitter.off(
             "personalSigningResponse",
             // Mutual dependency to handleAndClear.
@@ -1471,6 +1489,11 @@ export default class ReduxService extends BaseService<never> {
 
         this.chainService.pollBlockPricesForNetwork(
           payload.account.network.chainID,
+        )
+        this.store.dispatch(
+          setSigningRequestOrigin(
+            origin === TAHO_INTERNAL_ORIGIN ? undefined : origin,
+          ),
         )
         this.store.dispatch(signDataRequest(payload))
       },

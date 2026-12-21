@@ -52,6 +52,12 @@ type SigningState = {
   signDataRequest: MessageSigningRequest | undefined
 
   additionalSigningStatus: "editing" | undefined
+
+  /**
+   * The origin of the site whose request is open, for transactions as well
+   * as data. Undefined for requests the wallet sends itself.
+   */
+  requestOrigin: string | undefined
 }
 
 export const initialState: SigningState = {
@@ -62,6 +68,8 @@ export const initialState: SigningState = {
   signDataRequest: undefined,
 
   additionalSigningStatus: undefined,
+
+  requestOrigin: undefined,
 }
 
 export const signTypedData = createBackgroundAsyncThunk(
@@ -124,6 +132,14 @@ const signingSlice = createSlice({
       typedDataRequest: undefined,
       signDataRequest: undefined,
       additionalSigningStatus: undefined,
+      requestOrigin: undefined,
+    }),
+    setSigningRequestOrigin: (
+      state,
+      { payload }: { payload: string | undefined },
+    ) => ({
+      ...state,
+      requestOrigin: payload,
     }),
     updateAdditionalSigningStatus: (
       state,
@@ -142,6 +158,7 @@ export const {
   signDataRequest,
   clearSigningState,
   updateAdditionalSigningStatus,
+  setSigningRequestOrigin,
 } = signingSlice.actions
 
 export default signingSlice.reducer
@@ -169,3 +186,7 @@ export const rejectDataSignature = createBackgroundAsyncThunk(
     dispatch(signingSlice.actions.clearSigningState())
   },
 )
+
+export const selectSigningRequestOrigin = (state: {
+  signing: SigningState
+}): string | undefined => state.signing.requestOrigin
