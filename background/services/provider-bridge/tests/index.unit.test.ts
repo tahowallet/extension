@@ -728,4 +728,85 @@ describe("ProviderBridgeService", () => {
       })
     })
   })
+
+  describe("routeSafeRequest", () => {
+    const { remove } = browser.windows
+
+    beforeEach(() => {
+      browser.windows.remove = jest.fn(() => Promise.resolve())
+    })
+
+    afterEach(() => {
+      browser.windows.remove = remove
+    })
+
+    it("returns requestAlreadyPending for a second request while one is open, without a popup", async () => {
+      const { origin } = BASE_DATA
+      let resolveOpenRequest: (value: unknown) => void = () => {}
+      sandbox
+        .stub(InternalEthereumProviderService.prototype, "routeSafeRPCRequest")
+        .returns(
+          new Promise((resolve) => {
+            resolveOpenRequest = resolve
+          }),
+        )
+
+      const openRequest = providerBridgeService.routeSafeRequest(
+        "personal_sign",
+        ["0x01", ADDRESS],
+        origin,
+        AllowedQueryParamPage.personalSignData,
+      )
+
+      await expect(
+        providerBridgeService.routeSafeRequest(
+          "personal_sign",
+          ["0x02", ADDRESS],
+          "https://other.test",
+          AllowedQueryParamPage.personalSignData,
+        ),
+      ).rejects.toMatchObject({
+        eip1193Error: EIP1193_ERROR_CODES.requestAlreadyPending,
+      })
+      expect(browser.windows.create).toHaveBeenCalledTimes(1)
+
+      resolveOpenRequest("0xsignature")
+      await expect(openRequest).resolves.toBe("0xsignature")
+
+      // Once the open request ends, a new request runs.
+      const nextRequest = providerBridgeService.routeSafeRequest(
+        "personal_sign",
+        ["0x02", ADDRESS],
+        "https://other.test",
+        AllowedQueryParamPage.personalSignData,
+      )
+      await expect(nextRequest).resolves.toBe("0xsignature")
+    })
+
+    it("shares the outcome of an open request with its duplicate, without a second popup", async () => {
+      const { origin } = BASE_DATA
+      sandbox
+        .stub(InternalEthereumProviderService.prototype, "routeSafeRPCRequest")
+        .resolves("0xsignature")
+
+      const [first, duplicate] = await Promise.all([
+        providerBridgeService.routeSafeRequest(
+          "personal_sign",
+          ["0x01", ADDRESS],
+          origin,
+          AllowedQueryParamPage.personalSignData,
+        ),
+        providerBridgeService.routeSafeRequest(
+          "personal_sign",
+          ["0x01", ADDRESS],
+          origin,
+          AllowedQueryParamPage.personalSignData,
+        ),
+      ])
+
+      expect(first).toBe("0xsignature")
+      expect(duplicate).toBe("0xsignature")
+      expect(browser.windows.create).toHaveBeenCalledTimes(1)
+    })
+  })
 })
