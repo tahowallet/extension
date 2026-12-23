@@ -85,6 +85,7 @@ const AVAX: NetworkBaseAsset = {
   name: "Avalanche",
   symbol: "AVAX",
   decimals: 18,
+  gasUnit: "nAVAX",
   metadata: {
     coinGeckoID: "avalanche-2",
     tokenLists: [],

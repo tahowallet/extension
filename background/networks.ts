@@ -23,6 +23,12 @@ export type NetworkBaseAsset = FungibleAsset &
     contractAddress?: string
     coinType?: Slip44CoinType
     chainID: string
+    /**
+     * The name of the unit used to quote gas prices on this network, when it
+     * is not the default "Gwei" (1e-9 of the base asset). For example,
+     * Avalanche quotes gas in nAVAX.
+     */
+    gasUnit?: string
   }
 
 /**
@@ -90,6 +96,15 @@ export type RpcEndpoint = {
    * enhanced APIs. Standard methods are always assumed to be supported.
    */
   capabilities?: string[]
+}
+
+export const DEFAULT_GAS_UNIT = "Gwei"
+
+/**
+ * The name of the unit gas prices are displayed in on the given network.
+ */
+export function getGasUnit(network: { baseAsset: NetworkBaseAsset }): string {
+  return network.baseAsset.gasUnit ?? DEFAULT_GAS_UNIT
 }
 
 /**
