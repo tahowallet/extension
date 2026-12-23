@@ -764,6 +764,9 @@
     "message": "Message",
     "signed": "Signed,",
     "type": "Type",
+    "empty": "Empty",
+    "entryCount_one": "{{count}} entry",
+    "entryCount_other": "{{count}} entries",
     "EIP4361": {
       "subtext1": "Wants you to sign in with your",
       "subtext2": "Ethereum account:",

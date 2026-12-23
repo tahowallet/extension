@@ -157,3 +157,70 @@ describe("TypedDataSignatureDetails for a Safe transaction", () => {
     ).toBeNull()
   })
 })
+
+const mailRequest = (
+  message: Record<string, unknown>,
+): EnrichedSignTypedDataRequest => ({
+  account: {
+    address: "0x2222222222222222222222222222222222222222",
+    network: ETHEREUM,
+  },
+  typedData: {
+    primaryType: "Mail",
+    domain: { name: "Ether Mail", chainId: 1 },
+    types: {
+      Person: [
+        { name: "name", type: "string" },
+        { name: "wallet", type: "address" },
+      ],
+      Mail: [
+        { name: "from", type: "Person" },
+        { name: "to", type: "Person[]" },
+        { name: "contents", type: "string" },
+      ],
+    },
+    message,
+  },
+})
+
+describe("TypedDataSignatureDetails with nested fields", () => {
+  it("lists a struct's fields under it, open, with the struct's type", () => {
+    const ui = renderWithProviders(
+      <TypedDataSignatureDetails
+        typedDataRequest={mailRequest({
+          from: { name: "Priya", wallet: RECIPIENT },
+          to: [],
+          contents: "Hello",
+        })}
+      />,
+    )
+
+    expect(ui.queryByText("[object Object]")).not.toBeInTheDocument()
+    const from = ui.getByText("From").closest("details")
+    expect(from).toHaveAttribute("open")
+    expect(within(from as HTMLElement).getByText("Person")).toBeInTheDocument()
+    expect(within(from as HTMLElement).getByText("Priya")).toBeInTheDocument()
+    expect(ui.getByText("Empty")).toBeInTheDocument()
+  })
+
+  it("numbers array entries and expands the structs inside them", () => {
+    const ui = renderWithProviders(
+      <TypedDataSignatureDetails
+        typedDataRequest={mailRequest({
+          from: { name: "Priya", wallet: RECIPIENT },
+          to: [
+            { name: "Mira", wallet: RECIPIENT },
+            { name: "Acme", wallet: RECIPIENT },
+          ],
+          contents: "Hello",
+        })}
+      />,
+    )
+
+    const to = ui.getByText("To").closest("details") as HTMLElement
+    expect(within(to).getByText("2 entries")).toBeInTheDocument()
+    expect(within(to).getAllByText("Person")).toHaveLength(2)
+    expect(within(to).getByText("Mira")).toBeInTheDocument()
+    expect(within(to).getByText("Acme")).toBeInTheDocument()
+  })
+})
