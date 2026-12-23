@@ -2,7 +2,10 @@ import {
   selectHasInsufficientFunds,
   selectIsSigningNetworkUnreachable,
 } from "@tallyho/tally-background/redux-slices/selectors/transactionConstructionSelectors"
-import { selectAdditionalSigningStatus } from "@tallyho/tally-background/redux-slices/signing"
+import {
+  selectAdditionalSigningStatus,
+  selectIsSignInDomainMismatched,
+} from "@tallyho/tally-background/redux-slices/signing"
 import { useBackgroundSelector } from "../../../hooks"
 
 /**
@@ -12,6 +15,7 @@ import { useBackgroundSelector } from "../../../hooks"
  * however the form is filled in.
  */
 export type SigningBlockReason =
+  | "sign-in-domain-mismatch"
   | "network-unreachable"
   | "unsaved-changes"
   | "insufficient-funds"
@@ -26,6 +30,7 @@ export type SigningBlockReason =
  * explanation, and always was.
  */
 const MESSAGE_I18N_KEY_BY_REASON = {
+  "sign-in-domain-mismatch": "signTransaction.signInDomainMismatchTooltip",
   "network-unreachable": "signTransaction.networkUnreachableTooltip",
   "unsaved-changes": "signTransaction.unsavedChangesTooltip",
   "insufficient-funds": undefined,
@@ -50,7 +55,12 @@ export default function useShouldBlockSigning(): {
     selectIsSigningNetworkUnreachable,
   )
 
+  const isSignInDomainMismatched = useBackgroundSelector(
+    selectIsSignInDomainMismatched,
+  )
+
   const blockReason: SigningBlockReason | undefined =
+    (isSignInDomainMismatched && "sign-in-domain-mismatch") ||
     (isNetworkUnreachable && "network-unreachable") ||
     (additionalSigningStatus === "editing" && "unsaved-changes") ||
     (hasInsufficientFunds && "insufficient-funds") ||

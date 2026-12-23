@@ -16,6 +16,7 @@ export enum AnalyticsEvent {
   DAPP_CONNECTED = "Dapp Connected",
   VAULT_MIGRATION = "Migrate to newer vault version",
   VAULT_MIGRATION_FAILED = "Vault version migration failed",
+  DATA_DELETION_REQUESTED = "Data deletion requested",
   // Campaign events
   CAMPAIGN_MEZO_NFT_ELIGIBLE_BANNER = "in_wallet-claim_sats",
   CAMPAIGN_MEZO_NFT_BORROW_BANNER = "in_wallet-borrow_musd",
@@ -39,10 +40,6 @@ export const isOneTimeAnalyticsEvent = (
   eventName: string,
 ): eventName is OneTimeAnalyticsEvent =>
   Object.values<string>(OneTimeAnalyticsEvent).includes(eventName)
-
-const POSTHOG_PROJECT_ID = "11112"
-
-const PERSON_ENDPOINT = `https://app.posthog.com/api/projects/${POSTHOG_PROJECT_ID}/persons`
 
 export const POSTHOG_URL =
   process.env.POSTHOG_URL ?? "https://app.posthog.com/capture/"
@@ -110,23 +107,33 @@ export function sendPosthogEvent(
   }
 }
 
-export async function getPersonId(personUUID: string): Promise<string> {
-  const res = await fetch(`${PERSON_ENDPOINT}?distinct_id=${personUUID}`, {
-    method: "GET",
+/**
+ * Sends a deletion request event for personUUID to PostHog's capture
+ * endpoint, and throws when PostHog returns an error status. Deleting a
+ * person through PostHog's API needs a personal API key, and a key in a
+ * public build is readable by anyone, so the deletion itself runs outside
+ * the extension.
+ */
+export async function requestPersonDeletion(personUUID: string): Promise<void> {
+  if (!shouldSendPosthogEvents()) {
+    throw new Error("PostHog is not configured in this build.")
+  }
+
+  const response = await fetch(POSTHOG_URL, {
+    method: "POST",
+    body: createPosthogPayload(
+      personUUID,
+      AnalyticsEvent.DATA_DELETION_REQUESTED,
+    ),
     headers: {
-      Authorization: `Bearer ${process.env.POSTHOG_PERSONAL_API_KEY}`,
+      "Content-Type": "application/json",
+      Accept: "application/json",
     },
   })
 
-  const response = await res.json()
-  return response.results[0].id
-}
-
-export function deletePerson(personID: string): void {
-  fetch(`${PERSON_ENDPOINT}/${personID}`, {
-    method: "DELETE",
-    headers: {
-      Authorization: `Bearer ${process.env.POSTHOG_PERSONAL_API_KEY}`,
-    },
-  })
+  if (!response.ok) {
+    throw new Error(
+      `PostHog returned ${response.status} for the deletion request.`,
+    )
+  }
 }

@@ -109,6 +109,11 @@ export type AddEthereumChainParameter = {
 
 type DAppRequestEvent<T, E> = {
   payload: T
+  /**
+   * The origin of the site that sent the request, or TAHO_INTERNAL_ORIGIN for
+   * a request the wallet sends itself.
+   */
+  origin: string
   resolver: (result: E | PromiseLike<E>) => void
   rejecter: () => void
 }
@@ -191,13 +196,16 @@ export default class InternalEthereumProviderService extends BaseService<Events>
     params,
     origin,
   ) =>
-    this.signTypedData({
-      account: {
-        address: params[0] as string,
-        network: await this.getCurrentOrDefaultNetworkForOrigin(origin),
+    this.signTypedData(
+      {
+        account: {
+          address: params[0] as string,
+          network: await this.getCurrentOrDefaultNetworkForOrigin(origin),
+        },
+        typedData: JSON.parse(params[1] as string),
       },
-      typedData: JSON.parse(params[1] as string),
-    })
+      origin,
+    )
 
   private readonly rpcHandlers = {
     // supported alchemy methods: https://docs.alchemy.com/alchemy/apis/ethereum
@@ -472,6 +480,7 @@ export default class InternalEthereumProviderService extends BaseService<Events>
           annotation,
           broadcastOnSign,
         },
+        origin,
         resolver: resolve,
         rejecter: reject,
       })
@@ -508,7 +517,7 @@ export default class InternalEthereumProviderService extends BaseService<Events>
     }
   }
 
-  private async signTypedData(params: SignTypedDataRequest) {
+  private async signTypedData(params: SignTypedDataRequest, origin: string) {
     // Ethers does not want to see the EIP712Domain field, extract it.
     const { EIP712Domain, ...typesForSigning } = params.typedData.types
 
@@ -535,6 +544,7 @@ export default class InternalEthereumProviderService extends BaseService<Events>
     return new Promise<string>((resolve, reject) => {
       this.emitter.emit("signTypedDataRequest", {
         payload: filteredRequest,
+        origin,
         resolver: resolve,
         rejecter: reject,
       })
@@ -593,6 +603,7 @@ export default class InternalEthereumProviderService extends BaseService<Events>
           rawSigningData: hexInput,
           ...typeAndData,
         },
+        origin,
         resolver: resolve,
         rejecter: reject,
       })

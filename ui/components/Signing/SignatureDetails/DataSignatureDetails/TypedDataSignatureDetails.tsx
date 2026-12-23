@@ -1,5 +1,6 @@
 import { isProbablyEVMAddress } from "@tallyho/tally-background/lib/utils"
 import { EnrichedSignTypedDataRequest } from "@tallyho/tally-background/services/enrichment"
+import type { EIP712TypedData } from "@tallyho/tally-background/types"
 import React, { ReactElement } from "react"
 import { useTranslation } from "react-i18next"
 import { capitalize } from "../../../../utils/textUtils"
@@ -63,11 +64,180 @@ function TypedDataFieldValue({ value }: { value: unknown }): ReactElement {
   )
 }
 
+type TypedDataTypes = EIP712TypedData["types"]
+
+/**
+ * Returns the EIP-712 type of a struct's field, or of an array's entries when
+ * the struct type is an array type such as Person[].
+ */
+function fieldTypeName(
+  types: TypedDataTypes | undefined,
+  structType: string | undefined,
+  field: string,
+): string | undefined {
+  if (structType === undefined) {
+    return undefined
+  }
+  const arrayMatch = /^(.*)\[\d*\]$/.exec(structType)
+  if (arrayMatch) {
+    return arrayMatch[1]
+  }
+  return types?.[structType]?.find(({ name }) => name === field)?.type
+}
+
+function isNestedValue(
+  value: unknown,
+): value is Record<string, unknown> | unknown[] {
+  return typeof value === "object" && value !== null
+}
+
+type TypedDataFieldsProps = {
+  fields: Record<string, unknown> | unknown[]
+  structType?: string
+  types?: TypedDataTypes
+}
+
+/**
+ * Lists a struct's fields or an array's entries. A field that holds a struct
+ * or an array renders as an open disclosure with its own fields indented
+ * under it, so every value being signed is on screen unless the user folds
+ * it away.
+ */
+function TypedDataFields({
+  fields,
+  structType,
+  types,
+}: TypedDataFieldsProps): ReactElement {
+  const { t } = useTranslation()
+
+  const entries = Array.isArray(fields)
+    ? fields.map((value, index) => [String(index + 1), value] as const)
+    : Object.entries(fields)
+
+  if (entries.length === 0) {
+    return <div className="empty">{t("signing.empty")}</div>
+  }
+
+  return (
+    <>
+      {entries.map(([key, value]) => {
+        const label = Array.isArray(fields) ? key : capitalize(key)
+        const childType = fieldTypeName(types, structType, key)
+
+        if (!isNestedValue(value)) {
+          return (
+            <div key={key} className="message">
+              <div className="key">{label}</div>
+              <TypedDataFieldValue value={value} />
+            </div>
+          )
+        }
+
+        const childSummary = Array.isArray(value)
+          ? t("signing.entryCount", { count: value.length })
+          : childType
+
+        return (
+          <details key={key} open>
+            <summary>
+              <span className="toggle" />
+              <span className="key">{label}</span>
+              {childSummary !== undefined && (
+                <span className="child_summary">{childSummary}</span>
+              )}
+            </summary>
+            <div className="children">
+              <TypedDataFields
+                fields={value}
+                structType={childType}
+                types={types}
+              />
+            </div>
+          </details>
+        )
+      })}
+      <style jsx>
+        {`
+          .message {
+            display: flex;
+            justify-content: space-between;
+            padding-top: 8px;
+            min-width: 0;
+          }
+          .key {
+            color: var(--green-40);
+            flex-shrink: 0;
+          }
+          details {
+            padding-top: 8px;
+          }
+          summary {
+            display: flex;
+            align-items: center;
+            cursor: pointer;
+            list-style: none;
+          }
+          summary::-webkit-details-marker {
+            display: none;
+          }
+          .toggle {
+            position: relative;
+            width: 12px;
+            height: 12px;
+            margin-right: 6px;
+            flex-shrink: 0;
+          }
+          .toggle::before,
+          .toggle::after {
+            content: "";
+            position: absolute;
+            top: 5px;
+            left: 0;
+            width: 12px;
+            height: 2px;
+            border-radius: 1px;
+            background-color: var(--green-40);
+            transition: transform 200ms ease-out;
+          }
+          /* The second bar is upright in the plus and rotates flat onto the
+             first when the field opens, leaving a minus. */
+          .toggle::after {
+            transform: rotate(90deg);
+          }
+          details[open] > summary > .toggle::after {
+            transform: rotate(180deg);
+          }
+          @media (prefers-reduced-motion: reduce) {
+            .toggle::after {
+              transition: none;
+            }
+          }
+          .child_summary {
+            margin-left: auto;
+            color: var(--green-60);
+            font-size: 14px;
+          }
+          .children {
+            margin: 0 0 0 5px;
+            padding-left: 12px;
+            border-left: 1px solid var(--green-80);
+          }
+          .empty {
+            padding-top: 8px;
+            color: var(--green-60);
+          }
+        `}
+      </style>
+    </>
+  )
+}
+
 type BasicTypedDataDetailsProps<
   T extends Record<string, unknown> = Record<string, unknown>,
 > = {
   primaryType: string
   fieldsToDisplay: T
+  types?: TypedDataTypes
 }
 
 function BasicTypedDataDetails<
@@ -75,10 +245,9 @@ function BasicTypedDataDetails<
 >({
   primaryType,
   fieldsToDisplay,
+  types,
 }: BasicTypedDataDetailsProps<T>): ReactElement {
   const { t } = useTranslation()
-
-  const keys = Object.keys(fieldsToDisplay)
 
   return (
     <div className="messages">
@@ -86,15 +255,11 @@ function BasicTypedDataDetails<
         <div className="key">{t("signing.type")}</div>
         <TypedDataFieldValue value={primaryType} />
       </div>
-      {keys.map((key) => {
-        const value = fieldsToDisplay[key]
-        return (
-          <div key={key} className="message">
-            <div className="key">{capitalize(key)}</div>
-            <TypedDataFieldValue value={value} />
-          </div>
-        )
-      })}
+      <TypedDataFields
+        fields={fieldsToDisplay}
+        structType={types === undefined ? undefined : primaryType}
+        types={types}
+      />
       <style jsx>
         {`
           .messages {
@@ -103,15 +268,6 @@ function BasicTypedDataDetails<
             font-weight: 500;
             width: 100%;
             padding: 16px 0 0;
-          }
-          .icon_external {
-            mask-image: url("./images/new_tab@2x.png");
-            mask-size: 16px 16px;
-            width: 16px;
-            margin-left: 4px;
-            font-weight: bold;
-            height: 16px;
-            background-color: var(--trophy-gold);
           }
           .message {
             display: flex;
@@ -151,6 +307,7 @@ export default function TypedDataSignatureDetails({
         <BasicTypedDataDetails
           primaryType={typedData.primaryType}
           fieldsToDisplay={typedData.message}
+          types={typedData.types}
         />
       )
       const source = typedData.domain.name ?? "Safe"
@@ -182,6 +339,7 @@ export default function TypedDataSignatureDetails({
           <BasicTypedDataDetails
             primaryType={typedData.primaryType}
             fieldsToDisplay={typedData.message}
+            types={typedData.types}
           />
         </DataSignatureDetails>
       )

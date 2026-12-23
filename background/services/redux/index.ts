@@ -126,6 +126,7 @@ import {
   signingSliceEmitter,
   typedDataRequest,
   signDataRequest,
+  setSigningRequestOrigin,
 } from "../../redux-slices/signing"
 
 import {
@@ -242,6 +243,19 @@ export default class ReduxService extends BaseService<never> {
    * pieces of canonical state.
    */
   store: ReduxStoreType
+
+  /**
+   * True while a transaction or data signing request waits for the user's
+   * answer. See startSigningRequest.
+   */
+  private isSigningRequestOpen = false
+
+  /**
+   * Counts transaction signing requests as they open and close. A transaction
+   * update compares it before and after its slow lookups, so an update
+   * started for one request never lands in the slot of the next one.
+   */
+  private transactionRequestGeneration = 0
 
   static create: ServiceCreatorFunction<never, ReduxService, []> = async () => {
     const preferenceService = PreferenceService.create()
@@ -861,6 +875,7 @@ export default class ReduxService extends BaseService<never> {
       "updateTransaction",
       async (transaction) => {
         const { network } = transaction
+        const generation = this.transactionRequestGeneration
 
         const {
           values: { maxFeePerGas, maxPriorityFeePerGas },
@@ -892,6 +907,16 @@ export default class ReduxService extends BaseService<never> {
 
         if (maybeEnrichedAnnotation) {
           populatedRequest.annotation = maybeEnrichedAnnotation
+        }
+
+        // Enrichment can take up to 10 seconds. If the request this update
+        // belongs to closed in that time, the slot may hold another request,
+        // and writing this one into it would change what the user signs.
+        if (generation !== this.transactionRequestGeneration) {
+          logger.warn(
+            "Dropped a transaction update for a request that is no longer open.",
+          )
+          return
         }
 
         this.store.dispatch(
@@ -1242,15 +1267,20 @@ export default class ReduxService extends BaseService<never> {
   async connectInternalEthereumProviderService(): Promise<void> {
     this.internalEthereumProviderService.emitter.on(
       "transactionSignatureRequest",
-      async ({ payload, resolver, rejecter }) => {
-        await this.signingService.prepareForSigningRequest()
+      async ({ payload, origin, resolver, rejecter }) => {
+        if (!this.startSigningRequest()) {
+          rejecter()
+          return
+        }
 
-        this.store.dispatch(
-          clearTransactionState(TransactionConstructionStatus.Pending),
-        )
-        this.store.dispatch(updateTransactionData(payload))
+        this.transactionRequestGeneration += 1
+        let isSettled = false
 
         const clear = () => {
+          isSettled = true
+          this.isSigningRequestOpen = false
+          this.transactionRequestGeneration += 1
+          this.store.dispatch(setSigningRequestOrigin(undefined))
           // Mutual dependency to handleAndClear.
           // oxlint-disable-next-line @typescript-eslint/no-use-before-define
           this.signingService.emitter.off("signingTxResponse", handleAndClear)
@@ -1276,9 +1306,9 @@ export default class ReduxService extends BaseService<never> {
         }
 
         const rejectAndClear = async () => {
-          await this.autoToggleFlashbotsProvider()
           clear()
           rejecter()
+          await this.autoToggleFlashbotsProvider()
         }
 
         this.signingService.emitter.on("signingTxResponse", handleAndClear)
@@ -1287,28 +1317,57 @@ export default class ReduxService extends BaseService<never> {
           "signatureRejected",
           rejectAndClear,
         )
+
+        try {
+          await this.signingService.prepareForSigningRequest()
+        } catch (error) {
+          logger.error("Preparing to sign a transaction failed:", error)
+          await rejectAndClear()
+          return
+        }
+
+        // A rejection, such as the popup closing, can arrive while the
+        // signer is being prepared. Dispatching after it would put this
+        // request's data in the slot of the next request.
+        if (isSettled) {
+          return
+        }
+
+        this.store.dispatch(
+          setSigningRequestOrigin(
+            origin === TAHO_INTERNAL_ORIGIN ? undefined : origin,
+          ),
+        )
+        this.store.dispatch(
+          clearTransactionState(TransactionConstructionStatus.Pending),
+        )
+        this.store.dispatch(updateTransactionData(payload))
       },
     )
     this.internalEthereumProviderService.emitter.on(
       "signTypedDataRequest",
       async ({
         payload,
+        origin,
         resolver,
         rejecter,
       }: {
         payload: SignTypedDataRequest
+        origin: string
         resolver: (result: string | PromiseLike<string>) => void
         rejecter: () => void
       }) => {
-        // Run signer preparation and enrichment in parallel.
-        const [, enrichedSignTypedDataRequest] = await Promise.all([
-          this.signingService.prepareForSigningRequest(),
-          this.enrichmentService.enrichSignTypedDataRequest(payload),
-        ])
+        if (!this.startSigningRequest()) {
+          rejecter()
+          return
+        }
 
-        this.store.dispatch(typedDataRequest(enrichedSignTypedDataRequest))
+        let isSettled = false
 
         const clear = () => {
+          isSettled = true
+          this.isSigningRequestOpen = false
+          this.store.dispatch(setSigningRequestOrigin(undefined))
           this.signingService.emitter.off(
             "signingDataResponse",
             // Mutual dependency to handleAndClear.
@@ -1344,27 +1403,59 @@ export default class ReduxService extends BaseService<never> {
         this.signingService.emitter.on("signingDataResponse", handleAndClear)
 
         signingSliceEmitter.on("signatureRejected", rejectAndClear)
+
+        // Run signer preparation and enrichment in parallel.
+        const enrichedSignTypedDataRequest = await Promise.all([
+          this.signingService.prepareForSigningRequest(),
+          this.enrichmentService.enrichSignTypedDataRequest(payload),
+        ])
+          .then(([, enrichedRequest]) => enrichedRequest)
+          .catch((error) => {
+            logger.error("Preparing to sign typed data failed:", error)
+            return undefined
+          })
+
+        if (enrichedSignTypedDataRequest === undefined) {
+          rejectAndClear()
+          return
+        }
+
+        if (isSettled) {
+          return
+        }
+
+        this.store.dispatch(
+          setSigningRequestOrigin(
+            origin === TAHO_INTERNAL_ORIGIN ? undefined : origin,
+          ),
+        )
+        this.store.dispatch(typedDataRequest(enrichedSignTypedDataRequest))
       },
     )
     this.internalEthereumProviderService.emitter.on(
       "signDataRequest",
       async ({
         payload,
+        origin,
         resolver,
         rejecter,
       }: {
         payload: MessageSigningRequest
+        origin: string
         resolver: (result: string | PromiseLike<string>) => void
         rejecter: () => void
       }) => {
-        await this.signingService.prepareForSigningRequest()
+        if (!this.startSigningRequest()) {
+          rejecter()
+          return
+        }
 
-        this.chainService.pollBlockPricesForNetwork(
-          payload.account.network.chainID,
-        )
-        this.store.dispatch(signDataRequest(payload))
+        let isSettled = false
 
         const clear = () => {
+          isSettled = true
+          this.isSigningRequestOpen = false
+          this.store.dispatch(setSigningRequestOrigin(undefined))
           this.signingService.emitter.off(
             "personalSigningResponse",
             // Mutual dependency to handleAndClear.
@@ -1403,6 +1494,28 @@ export default class ReduxService extends BaseService<never> {
         )
 
         signingSliceEmitter.on("signatureRejected", rejectAndClear)
+
+        try {
+          await this.signingService.prepareForSigningRequest()
+        } catch (error) {
+          logger.error("Preparing to sign a message failed:", error)
+          rejectAndClear()
+          return
+        }
+
+        if (isSettled) {
+          return
+        }
+
+        this.chainService.pollBlockPricesForNetwork(
+          payload.account.network.chainID,
+        )
+        this.store.dispatch(
+          setSigningRequestOrigin(
+            origin === TAHO_INTERNAL_ORIGIN ? undefined : origin,
+          ),
+        )
+        this.store.dispatch(signDataRequest(payload))
       },
     )
     this.internalEthereumProviderService.emitter.on(
@@ -2070,8 +2183,20 @@ export default class ReduxService extends BaseService<never> {
       },
     )
 
-    uiSliceEmitter.on("deleteAnalyticsData", () => {
-      this.analyticsService.removeAnalyticsData()
+    uiSliceEmitter.on("deleteAnalyticsData", async () => {
+      try {
+        await this.analyticsService.removeAnalyticsData()
+        this.store.dispatch(
+          setSnackbarMessage("Your data deletion request was sent."),
+        )
+      } catch (error) {
+        logger.error("Requesting analytics data deletion failed:", error)
+        this.store.dispatch(
+          setSnackbarMessage(
+            "Your data deletion request didn't go through. Please try again later.",
+          ),
+        )
+      }
     })
 
     uiSliceEmitter.on("sendEvent", (event) => {
@@ -2343,6 +2468,22 @@ export default class ReduxService extends BaseService<never> {
       })
       this.onPopupDisconnected()
     })
+  }
+
+  /**
+   * Marks a signing request as open and returns true, or returns false when
+   * another one is already open. The transaction and signing slices store one
+   * request each, and every open request listens for the same response
+   * events, so a second open request would replace the first one's data in
+   * the popup and receive the first one's signature.
+   */
+  private startSigningRequest(): boolean {
+    if (this.isSigningRequestOpen) {
+      logger.warn("Rejected a signing request while another one is open.")
+      return false
+    }
+    this.isSigningRequestOpen = true
+    return true
   }
 
   private onPopupDisconnected() {

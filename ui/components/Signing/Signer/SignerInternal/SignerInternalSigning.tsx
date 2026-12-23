@@ -9,11 +9,13 @@ import InternalSignerUnlock from "../../../InternalSigner/InternalSignerUnlock"
 type SignerInternalSigningProps = {
   signActionCreator: () => AnyAction
   redirectToActivityPage?: boolean
+  onSigningStarted?: () => void
 }
 
 export default function SignerInternalSigning({
   signActionCreator,
   redirectToActivityPage,
+  onSigningStarted,
 }: SignerInternalSigningProps): ReactElement | null {
   const dispatch = useBackgroundDispatch()
   const history = useHistory()
@@ -31,6 +33,7 @@ export default function SignerInternalSigning({
       })
 
       setSigningInitiated(true)
+      onSigningStarted?.()
     }
   }, [
     lockStatus,
@@ -40,6 +43,7 @@ export default function SignerInternalSigning({
     signActionCreator,
     history,
     redirectToActivityPage,
+    onSigningStarted,
   ])
 
   // In this construction, internal signer service unlocking isn't done as a route, but in line

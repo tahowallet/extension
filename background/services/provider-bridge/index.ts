@@ -5,6 +5,7 @@ import {
   PermissionRequest,
   DeniedPermission,
   AllowedQueryParamPage,
+  AllowedQueryParamPageType,
   PortRequestEvent,
   PortResponseEvent,
   EIP1193Error,
@@ -155,7 +156,7 @@ export default class ProviderBridgeService extends BaseService<Events> {
         method,
         params,
         origin,
-        showExtensionPopup(AllowedQueryParamPage.signData),
+        AllowedQueryParamPage.signData,
       )
     }
 
@@ -178,7 +179,7 @@ export default class ProviderBridgeService extends BaseService<Events> {
         method,
         params,
         origin,
-        showExtensionPopup(AllowedQueryParamPage.signTransaction),
+        AllowedQueryParamPage.signTransaction,
       )
     }
 
@@ -201,7 +202,7 @@ export default class ProviderBridgeService extends BaseService<Events> {
         "eth_sign",
         params,
         origin,
-        showExtensionPopup(AllowedQueryParamPage.personalSignData),
+        AllowedQueryParamPage.personalSignData,
       )
     },
     personal_sign: async (params, origin, enablingPermission) => {
@@ -211,7 +212,7 @@ export default class ProviderBridgeService extends BaseService<Events> {
         "personal_sign",
         params,
         origin,
-        showExtensionPopup(AllowedQueryParamPage.personalSignData),
+        AllowedQueryParamPage.personalSignData,
       )
     },
     eth_signTransaction: this.signTransactionHandler("eth_signTransaction"),
@@ -888,11 +889,19 @@ export default class ProviderBridgeService extends BaseService<Events> {
     this.#pendingSigningRequests.delete(hash)
   }
 
+  /**
+   * Routes a signing request to the internal provider and shows its popup.
+   * Only one signing request runs at a time. The popup and the signing state
+   * have one slot per kind of request, so a second request running alongside
+   * the first would replace what the open popup shows, and the user's answer
+   * would resolve both requests. A second request that is not a duplicate of
+   * the open one returns requestAlreadyPending and shows no popup.
+   */
   async routeSafeRequest(
     method: string,
     params: unknown[],
     origin: string,
-    popupPromise: Promise<browser.Windows.Window>,
+    popupPage: AllowedQueryParamPageType,
   ): Promise<unknown> {
     const requestHash = ProviderBridgeService.getSigningRequestHash(
       origin,
@@ -900,20 +909,23 @@ export default class ProviderBridgeService extends BaseService<Events> {
       params,
     )
 
-    // Check for an existing request with the same hash
+    // A duplicate shares the outcome of the original and shows no popup.
     const existingRequest = this.getPendingSigningRequest(requestHash)
     if (existingRequest) {
-      // Close the popup for the duplicate request since it will share
-      // the outcome of the original
-      const popup = await popupPromise
-      if (typeof popup.id !== "undefined") {
-        browser.windows.remove(popup.id)
-      }
-      // Return the same promise as the original request
       return existingRequest
     }
 
-    // Create the signing request promise
+    if (this.#pendingSigningRequests.size > 0) {
+      logger.warn(
+        "Turned away a signing request while another one is open:",
+        origin,
+        method,
+      )
+      throw new EIP1193Error(EIP1193_ERROR_CODES.requestAlreadyPending)
+    }
+
+    const popupPromise = showExtensionPopup(popupPage)
+
     const signingPromise = (async () => {
       try {
         const result =
@@ -928,7 +940,9 @@ export default class ProviderBridgeService extends BaseService<Events> {
         // Close the popup once we're done
         const popup = await popupPromise
         if (typeof popup.id !== "undefined") {
-          browser.windows.remove(popup.id)
+          browser.windows.remove(popup.id).catch(() => {
+            // The user already closed the popup.
+          })
         }
       }
     })()

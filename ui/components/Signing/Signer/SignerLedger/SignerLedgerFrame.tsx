@@ -12,6 +12,7 @@ import SignerLedgerSigning from "./SignerLedgerSigning"
 import SignerLedgerConnectionStatus from "./SignerLedgerConnectionStatus"
 import TransactionButton from "../TransactionButton"
 import useShouldBlockSigning from "../useShouldBlockSigning"
+import SigningRequestOrigin from "../../SigningRequestOrigin"
 
 export default function SignerLedgerFrame<
   T extends SignOperationType,
@@ -112,6 +113,7 @@ export default function SignerLedgerFrame<
         <>
           <div className="signature-details">{children}</div>
           <footer>
+            <SigningRequestOrigin />
             <TransactionButton
               size="large"
               type="secondary"

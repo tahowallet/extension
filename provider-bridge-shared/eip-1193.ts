@@ -12,6 +12,13 @@ export const EIP1193_ERROR_CODES = {
     code: 4001,
     message: "The user rejected the request.",
   },
+  requestAlreadyPending: {
+    // -32002 is the JSON-RPC "resource unavailable" code. Wallets return it
+    // when a dapp sends a request while an earlier one is still open.
+    code: -32002,
+    message:
+      "Another signing request is already open in Taho. Finish or reject it, then try again.",
+  },
   unauthorized: {
     code: 4100,
     message:

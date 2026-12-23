@@ -2,8 +2,7 @@ import { createSelector } from "@reduxjs/toolkit"
 import { PricePoint } from "../../assets"
 import { getPricesState, selectCurrentNetwork } from "."
 import { NetworksState } from "../networks"
-import { LegacyEVMTransactionRequest } from "../../networks"
-import { ROOTSTOCK } from "../../constants/networks"
+import { isEIP1559TransactionRequest } from "../../networks"
 import {
   TransactionConstruction,
   NetworkFeeSettings,
@@ -31,6 +30,12 @@ export const selectDefaultNetworkFeeSettings = createSelector(
     transactionNetwork,
   ): NetworkFeeSettings => {
     const currentNetwork = transactionNetwork || selectedNetwork
+    const { transactionRequest } = transactionConstruction
+    const legacyRequestGasPrice =
+      transactionRequest !== undefined &&
+      !isEIP1559TransactionRequest(transactionRequest)
+        ? transactionRequest.gasPrice
+        : undefined
     const selectedFeesPerGas =
       transactionConstruction.estimatedFeesPerGas?.[currentNetwork.chainID]?.[
         transactionConstruction.feeTypeSelected
@@ -42,12 +47,9 @@ export const selectDefaultNetworkFeeSettings = createSelector(
       values: {
         maxFeePerGas: selectedFeesPerGas?.maxFeePerGas ?? 0n,
         maxPriorityFeePerGas: selectedFeesPerGas?.maxPriorityFeePerGas ?? 0n,
-        gasPrice:
-          currentNetwork.chainID === ROOTSTOCK.chainID
-            ? (
-                transactionConstruction.transactionRequest as LegacyEVMTransactionRequest
-              )?.gasPrice
-            : (selectedFeesPerGas?.price ?? 0n),
+        // A legacy request's gasPrice is the price that gets signed, so the
+        // fee line shows it whenever a request is loaded.
+        gasPrice: legacyRequestGasPrice ?? selectedFeesPerGas?.price ?? 0n,
         baseFeePerGas:
           networks.blockInfo[currentNetwork.chainID]?.baseFeePerGas ??
           undefined,

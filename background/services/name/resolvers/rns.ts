@@ -33,6 +33,39 @@ export default function rnsResolver(): NameResolver<"RNS"> {
     rskNetworkProvider,
   )
 
+  const lookUpAddressForName = async ({
+    name,
+    network,
+  }: NameOnNetwork): Promise<AddressOnNetwork | undefined> => {
+    const nameHash = utils.namehash(name)
+    const resolverAddress = await rnsRegistryContract.resolver(nameHash)
+
+    if (resolverAddress === constants.AddressZero) {
+      logger.warn("Domain has no resolver")
+      return undefined
+    }
+
+    const addrResolverContract = new Contract(
+      resolverAddress,
+      RNS_ADDR_RESOLVER_ABI,
+      rskNetworkProvider,
+    )
+
+    const address = await addrResolverContract.addr(nameHash)
+
+    if (address === undefined || address === null) {
+      return undefined
+    }
+
+    // TODO Support EIP-1191 compliant addresses for RSK network
+    const normalizedAddress = normalizeEVMAddress(address)
+
+    return {
+      address: normalizedAddress,
+      network,
+    }
+  }
+
   return {
     type: "RNS",
     canAttemptNameResolution({ network }): boolean {
@@ -45,38 +78,7 @@ export default function rnsResolver(): NameResolver<"RNS"> {
       return name.endsWith(".rsk")
     },
 
-    async lookUpAddressForName({
-      name,
-      network,
-    }: NameOnNetwork): Promise<AddressOnNetwork | undefined> {
-      const nameHash = utils.namehash(name)
-      const resolverAddress = await rnsRegistryContract.resolver(nameHash)
-
-      if (resolverAddress === constants.AddressZero) {
-        logger.warn("Domain has no resolver")
-        return undefined
-      }
-
-      const addrResolverContract = new Contract(
-        resolverAddress,
-        RNS_ADDR_RESOLVER_ABI,
-        rskNetworkProvider,
-      )
-
-      const address = await addrResolverContract.addr(nameHash)
-
-      if (address === undefined || address === null) {
-        return undefined
-      }
-
-      // TODO Support EIP-1191 compliant addresses for RSK network
-      const normalizedAddress = normalizeEVMAddress(address)
-
-      return {
-        address: normalizedAddress,
-        network,
-      }
-    },
+    lookUpAddressForName,
     async lookUpAvatar() {
       return undefined
     },
@@ -104,6 +106,19 @@ export default function rnsResolver(): NameResolver<"RNS"> {
       const name = await nameResolverContract.name(reverseRecordHash)
 
       if (name === undefined || name === null) {
+        return undefined
+      }
+
+      // Anyone can set the reverse record of an address they control to any
+      // name, including a name that points elsewhere. The name counts only
+      // when its forward record points back to the address.
+      const forwardRecord = await lookUpAddressForName({ name, network })
+
+      if (
+        forwardRecord === undefined ||
+        normalizeEVMAddress(forwardRecord.address) !==
+          normalizeEVMAddress(address)
+      ) {
         return undefined
       }
 

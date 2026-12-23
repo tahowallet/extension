@@ -76,11 +76,13 @@ function SigningLoaded<T extends SignOperationType>({
             flex-shrink: 0;
             margin-top: auto;
             display: flex;
+            flex-wrap: wrap;
+            row-gap: 12px;
             width: 100%;
-            padding: 0px 16px;
+            padding: 16px;
             box-sizing: border-box;
             align-items: center;
-            height: 80px;
+            min-height: 80px;
             justify-content: space-between;
             box-shadow: var(--shadow-edge);
             background-color: var(--green-95);

@@ -52,6 +52,12 @@ type SigningState = {
   signDataRequest: MessageSigningRequest | undefined
 
   additionalSigningStatus: "editing" | undefined
+
+  /**
+   * The origin of the site whose request is open, for transactions as well
+   * as data. Undefined for requests the wallet sends itself.
+   */
+  requestOrigin: string | undefined
 }
 
 export const initialState: SigningState = {
@@ -62,6 +68,8 @@ export const initialState: SigningState = {
   signDataRequest: undefined,
 
   additionalSigningStatus: undefined,
+
+  requestOrigin: undefined,
 }
 
 export const signTypedData = createBackgroundAsyncThunk(
@@ -124,6 +132,14 @@ const signingSlice = createSlice({
       typedDataRequest: undefined,
       signDataRequest: undefined,
       additionalSigningStatus: undefined,
+      requestOrigin: undefined,
+    }),
+    setSigningRequestOrigin: (
+      state,
+      { payload }: { payload: string | undefined },
+    ) => ({
+      ...state,
+      requestOrigin: payload,
     }),
     updateAdditionalSigningStatus: (
       state,
@@ -142,6 +158,7 @@ export const {
   signDataRequest,
   clearSigningState,
   updateAdditionalSigningStatus,
+  setSigningRequestOrigin,
 } = signingSlice.actions
 
 export default signingSlice.reducer
@@ -169,3 +186,44 @@ export const rejectDataSignature = createBackgroundAsyncThunk(
     dispatch(signingSlice.actions.clearSigningState())
   },
 )
+
+export const selectSigningRequestOrigin = (state: {
+  signing: SigningState
+}): string | undefined => state.signing.requestOrigin
+
+/**
+ * Returns the authority (host and any port) of an origin, or undefined when
+ * the origin does not parse as a URL.
+ */
+function originAuthority(origin: string): string | undefined {
+  try {
+    return new URL(origin).host.toLowerCase()
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * True when the open request is an EIP-4361 (Sign-In with Ethereum) message
+ * whose domain is not the authority of the site that sent it. EIP-4361
+ * requires wallets to check this: a site that passes on another site's
+ * sign-in message would otherwise receive a signature that signs the user in
+ * to the other site.
+ */
+export const selectIsSignInDomainMismatched = (state: {
+  signing: SigningState
+}): boolean => {
+  const { signDataRequest: messageRequest, requestOrigin } = state.signing
+
+  if (
+    messageRequest?.messageType !== "eip4361" ||
+    requestOrigin === undefined
+  ) {
+    return false
+  }
+
+  return (
+    messageRequest.signingData.domain.toLowerCase() !==
+    originAuthority(requestOrigin)
+  )
+}
