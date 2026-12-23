@@ -73,6 +73,27 @@ describe("Utils", () => {
     const iconUrlFor = (iconUrls?: string[]) =>
       validateAddEthereumChainParameter({ ...baseParameter, iconUrls }).iconUrl
 
+    it("stores the chain ID in decimal", () => {
+      expect(
+        validateAddEthereumChainParameter({
+          ...baseParameter,
+          chainId: "0X425d4",
+        }).chainId,
+      ).toEqual("271828")
+      expect(
+        validateAddEthereumChainParameter({ ...baseParameter, chainId: "56" })
+          .chainId,
+      ).toEqual("56")
+    })
+
+    it("refuses a chain ID of zero or one that is not an integer", () => {
+      ;["0x0", "0", "0b1000001", "1e3", "-5"].forEach((chainId) => {
+        expect(() =>
+          validateAddEthereumChainParameter({ ...baseParameter, chainId }),
+        ).toThrow("Invalid Chain ID")
+      })
+    })
+
     it("accepts an http(s) icon URL", () => {
       expect(iconUrlFor(["https://hostile.example/icon.png"])).toEqual(
         "https://hostile.example/icon.png",

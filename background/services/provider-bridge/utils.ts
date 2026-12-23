@@ -7,6 +7,7 @@ import {
   RPCRequest,
 } from "@tallyho/provider-bridge-shared"
 import { AddEthereumChainParameter } from "../internal-ethereum-provider"
+import { parseChainID } from "../../networks"
 import { sameEVMAddress } from "../../lib/utils"
 import type { HexString } from "../../types"
 
@@ -138,6 +139,14 @@ function validatedChainIconUrl(iconUrls?: string[]): string | undefined {
   }
 }
 
+function parseChainIDOrThrowInvalid(chainId: string): number {
+  try {
+    return parseChainID(chainId)
+  } catch {
+    throw new Error("Invalid Chain ID")
+  }
+}
+
 export const validateAddEthereumChainParameter = ({
   chainId,
   chainName,
@@ -168,7 +177,7 @@ export const validateAddEthereumChainParameter = ({
   }
 
   return {
-    chainId: chainId.startsWith("0x") ? String(parseInt(chainId, 16)) : chainId,
+    chainId: String(parseChainIDOrThrowInvalid(chainId)),
     chainName,
     nativeCurrency,
     blockExplorerUrl: blockExplorerUrls[0],

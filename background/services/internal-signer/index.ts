@@ -926,6 +926,13 @@ export default class InternalSignerService extends BaseService<Events> {
       throw new Error("Transaction doesn't appear to have been signed.")
     }
 
+    // A signature without the request's chain ID can be sent on other chains.
+    if (tx.chainId !== ethersTxRequest.chainId) {
+      throw new Error(
+        `Signed transaction has chain ID ${tx.chainId}, expected ${ethersTxRequest.chainId}.`,
+      )
+    }
+
     const {
       to,
       gasPrice,

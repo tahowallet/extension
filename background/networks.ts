@@ -431,6 +431,27 @@ export function toHexChainID(chainID: string | number): string {
   return `0x${BigInt(chainID).toString(16)}`
 }
 
+/**
+ * Parses a chain ID written as a decimal integer or as 0x-prefixed hex and
+ * returns it as a number. Throws for anything else, and for zero or a value
+ * past Number.MAX_SAFE_INTEGER: ethers signs a chain ID of 0 with no chain ID
+ * at all, and that signature is valid on every EVM chain.
+ */
+export function parseChainID(chainID: string | number): number {
+  const parsed =
+    typeof chainID === "number"
+      ? chainID
+      : /^(0x[0-9a-f]+|[0-9]+)$/i.test(chainID)
+        ? Number(chainID)
+        : NaN
+
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    throw new Error(`Invalid chain ID ${chainID}`)
+  }
+
+  return parsed
+}
+
 /** A chain ID in the decimal form Taho stores, whatever form it came in. */
 export function toDecimalChainID(chainID: string | number): string {
   return BigInt(toHexChainID(chainID)).toString()
