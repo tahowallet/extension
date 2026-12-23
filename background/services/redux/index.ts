@@ -250,6 +250,13 @@ export default class ReduxService extends BaseService<never> {
    */
   private isSigningRequestOpen = false
 
+  /**
+   * Counts transaction signing requests as they open and close. A transaction
+   * update compares it before and after its slow lookups, so an update
+   * started for one request never lands in the slot of the next one.
+   */
+  private transactionRequestGeneration = 0
+
   static create: ServiceCreatorFunction<never, ReduxService, []> = async () => {
     const preferenceService = PreferenceService.create()
 
@@ -868,6 +875,7 @@ export default class ReduxService extends BaseService<never> {
       "updateTransaction",
       async (transaction) => {
         const { network } = transaction
+        const generation = this.transactionRequestGeneration
 
         const {
           values: { maxFeePerGas, maxPriorityFeePerGas },
@@ -899,6 +907,16 @@ export default class ReduxService extends BaseService<never> {
 
         if (maybeEnrichedAnnotation) {
           populatedRequest.annotation = maybeEnrichedAnnotation
+        }
+
+        // Enrichment can take up to 10 seconds. If the request this update
+        // belongs to closed in that time, the slot may hold another request,
+        // and writing this one into it would change what the user signs.
+        if (generation !== this.transactionRequestGeneration) {
+          logger.warn(
+            "Dropped a transaction update for a request that is no longer open.",
+          )
+          return
         }
 
         this.store.dispatch(
@@ -1255,11 +1273,13 @@ export default class ReduxService extends BaseService<never> {
           return
         }
 
+        this.transactionRequestGeneration += 1
         let isSettled = false
 
         const clear = () => {
           isSettled = true
           this.isSigningRequestOpen = false
+          this.transactionRequestGeneration += 1
           this.store.dispatch(setSigningRequestOrigin(undefined))
           // Mutual dependency to handleAndClear.
           // oxlint-disable-next-line @typescript-eslint/no-use-before-define
