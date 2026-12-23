@@ -13,7 +13,27 @@ export type EncryptedVault = {
 
 export enum VaultVersion {
   PBKDF2 = 1,
+  /** Argon2d with argon2-browser's defaults: 1 pass over 1 MiB. */
   Argon2 = 2,
+  /** Argon2id with ARGON2ID_PARAMETERS. */
+  Argon2id = 3,
+}
+
+/** The vault version that new vaults use and older ones migrate to. */
+export const LATEST_VAULT_VERSION = VaultVersion.Argon2id
+
+/**
+ * One of the minimum Argon2id settings in OWASP's Password Storage Cheat
+ * Sheet: 19 MiB of memory, 2 passes, 1 lane. The settings there give equal
+ * protection and differ in how they trade memory for time; this one keeps an
+ * unlock under a second on older phones, which run Chromium browsers that
+ * install the extension.
+ */
+const ARGON2ID_PARAMETERS = {
+  type: argon2.ArgonType.Argon2id,
+  mem: 19 * 1024,
+  time: 2,
+  parallelism: 1,
 }
 
 /*
@@ -121,15 +141,20 @@ export async function deprecatedDerivePbkdf2KeyFromPassword(
   }
 }
 
-export async function deriveArgon2KeyFromPassword(
+async function deriveArgon2Key(
   password: string,
-  existingSalt?: string,
+  salt: string,
+  parameters: Partial<
+    Pick<
+      argon2.Argon2BrowserHashOptions,
+      "type" | "mem" | "time" | "parallelism"
+    >
+  >,
 ): Promise<SaltedKey> {
   const { crypto } = global
 
-  const salt = existingSalt || (await generateSalt())
-
   const { hash } = await argon2.hash({
+    ...parameters,
     pass: password,
     salt,
     hashLen: 32,
@@ -154,6 +179,28 @@ export async function deriveArgon2KeyFromPassword(
   }
 }
 
+/**
+ * Derives a key for a version 2 vault, which used argon2-browser's default
+ * settings. Kept to decrypt those vaults during migration.
+ */
+export async function deprecatedDeriveArgon2dKeyFromPassword(
+  password: string,
+  existingSalt?: string,
+): Promise<SaltedKey> {
+  return deriveArgon2Key(password, existingSalt || (await generateSalt()), {})
+}
+
+export async function deriveArgon2idKeyFromPassword(
+  password: string,
+  existingSalt?: string,
+): Promise<SaltedKey> {
+  return deriveArgon2Key(
+    password,
+    existingSalt || (await generateSalt()),
+    ARGON2ID_PARAMETERS,
+  )
+}
+
 export async function deriveSymmetricKeyFromPassword(
   version: VaultVersion,
   password: string,
@@ -163,7 +210,9 @@ export async function deriveSymmetricKeyFromPassword(
     case VaultVersion.PBKDF2:
       return deprecatedDerivePbkdf2KeyFromPassword(password, existingSalt)
     case VaultVersion.Argon2:
-      return deriveArgon2KeyFromPassword(password, existingSalt)
+      return deprecatedDeriveArgon2dKeyFromPassword(password, existingSalt)
+    case VaultVersion.Argon2id:
+      return deriveArgon2idKeyFromPassword(password, existingSalt)
     default:
       throw new Error(`Unsupported vault version: ${version}`)
   }

@@ -2,10 +2,11 @@ import browser from "webextension-polyfill"
 
 import {
   EncryptedVault,
+  LATEST_VAULT_VERSION,
+  SaltedKey,
   VaultVersion,
   decryptVault,
-  deprecatedDerivePbkdf2KeyFromPassword,
-  deriveArgon2KeyFromPassword,
+  deriveSymmetricKeyFromPassword,
   encryptVault,
 } from "./encryption"
 import type { UNIXTime } from "../../types"
@@ -30,7 +31,7 @@ export async function getEncryptedVaults(): Promise<SerializedEncryptedVaults> {
   const data = await browser.storage.local.get("tallyVaults")
   if (!("tallyVaults" in data) || typeof data.tallyVaults !== "object") {
     return {
-      version: VaultVersion.Argon2,
+      version: LATEST_VAULT_VERSION,
       vaults: [],
     }
   }
@@ -38,8 +39,7 @@ export async function getEncryptedVaults(): Promise<SerializedEncryptedVaults> {
   if (
     "version" in tallyVaults &&
     "vaults" in tallyVaults &&
-    (tallyVaults.version === VaultVersion.PBKDF2 ||
-      tallyVaults.version === VaultVersion.Argon2) &&
+    Object.values(VaultVersion).includes(tallyVaults.version as VaultVersion) &&
     Array.isArray(tallyVaults.vaults)
   ) {
     return tallyVaults as SerializedEncryptedVaults
@@ -96,6 +96,12 @@ export async function writeLatestEncryptedVault(
   }
 }
 
+/**
+ * Re-encrypts every stored vault with the latest vault version's key
+ * derivation, and stores the result only if every vault decrypts to the same
+ * contents under the new key. Vaults that share a salt share a key, so each
+ * key is derived once per salt.
+ */
 export async function migrateVaultsToLatestVersion(password: string): Promise<
   | {
       encryptedData: SerializedEncryptedVaults
@@ -108,59 +114,72 @@ export async function migrateVaultsToLatestVersion(password: string): Promise<
     }
 > {
   const serializedVaults = await getEncryptedVaults()
-  if (serializedVaults.version === VaultVersion.Argon2) {
+  if (serializedVaults.version === LATEST_VAULT_VERSION) {
     return { encryptedData: serializedVaults, migrated: false }
   }
 
-  const { vaults } = serializedVaults
+  const { vaults, version: oldVersion } = serializedVaults
+  const keysBySalt = new Map<string, { oldKey: SaltedKey; newKey: SaltedKey }>()
+
   try {
-    const newVaults = await Promise.all(
-      vaults.map(async ({ vault, timeSaved }) => {
-        const deprecatedSaltedKey = await deprecatedDerivePbkdf2KeyFromPassword(
-          password,
-          vault.salt,
-        )
-        const newSaltedKey = await deriveArgon2KeyFromPassword(
-          password,
-          vault.salt,
-        )
+    const newVaults: SerializedEncryptedVault[] = []
 
-        const deprecatedDecryptedVault = await decryptVault({
-          version: VaultVersion.PBKDF2,
-          vault,
-          passwordOrSaltedKey: deprecatedSaltedKey,
-        })
-        const newEncryptedVault = await encryptVault({
-          version: VaultVersion.Argon2,
-          vault: deprecatedDecryptedVault,
-          passwordOrSaltedKey: newSaltedKey,
-        })
-
-        // try to decrypt the new vault to make sure it's valid
-        const newDecryptedVault = await decryptVault({
-          version: VaultVersion.Argon2,
-          vault: newEncryptedVault,
-          passwordOrSaltedKey: newSaltedKey,
-        })
-
-        if (
-          JSON.stringify(newDecryptedVault) !==
-          JSON.stringify(deprecatedDecryptedVault)
-        ) {
-          throw new Error(
-            "Failed to migrate vaults to Argon2. Decrypted vaults do not match.",
-          )
+    // One vault at a time, so at most one key derivation holds its memory.
+    // oxlint-disable-next-line no-await-in-loop
+    for (const { vault, timeSaved } of vaults) {
+      let keys = keysBySalt.get(vault.salt)
+      if (keys === undefined) {
+        keys = {
+          // oxlint-disable-next-line no-await-in-loop
+          oldKey: await deriveSymmetricKeyFromPassword(
+            oldVersion,
+            password,
+            vault.salt,
+          ),
+          // oxlint-disable-next-line no-await-in-loop
+          newKey: await deriveSymmetricKeyFromPassword(
+            LATEST_VAULT_VERSION,
+            password,
+            vault.salt,
+          ),
         }
+        keysBySalt.set(vault.salt, keys)
+      }
 
-        return {
-          timeSaved,
-          vault: newEncryptedVault,
-        }
-      }),
-    )
+      // oxlint-disable-next-line no-await-in-loop
+      const decryptedVault = await decryptVault({
+        version: oldVersion,
+        vault,
+        passwordOrSaltedKey: keys.oldKey,
+      })
+      // oxlint-disable-next-line no-await-in-loop
+      const newEncryptedVault = await encryptVault({
+        version: LATEST_VAULT_VERSION,
+        vault: decryptedVault,
+        passwordOrSaltedKey: keys.newKey,
+      })
+
+      // Decrypt the new vault to make sure it holds the same contents.
+      // oxlint-disable-next-line no-await-in-loop
+      const newDecryptedVault = await decryptVault({
+        version: LATEST_VAULT_VERSION,
+        vault: newEncryptedVault,
+        passwordOrSaltedKey: keys.newKey,
+      })
+
+      if (
+        JSON.stringify(newDecryptedVault) !== JSON.stringify(decryptedVault)
+      ) {
+        throw new Error(
+          `Failed to migrate vaults to version ${LATEST_VAULT_VERSION}. Decrypted vaults do not match.`,
+        )
+      }
+
+      newVaults.push({ timeSaved, vault: newEncryptedVault })
+    }
 
     const newSerializedVaults = {
-      version: VaultVersion.Argon2,
+      version: LATEST_VAULT_VERSION,
       vaults: newVaults,
     }
 
@@ -170,7 +189,10 @@ export async function migrateVaultsToLatestVersion(password: string): Promise<
 
     return { encryptedData: newSerializedVaults, migrated: true }
   } catch (error) {
-    logger.error("Failed to migrate vaults to Argon2", error)
+    logger.error(
+      `Failed to migrate vaults from version ${oldVersion} to ${LATEST_VAULT_VERSION}`,
+      error,
+    )
     return {
       encryptedData: serializedVaults,
       migrated: false,
