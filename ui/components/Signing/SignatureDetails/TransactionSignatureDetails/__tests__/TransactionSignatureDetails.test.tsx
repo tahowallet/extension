@@ -77,4 +77,42 @@ describe("TransactionSignatureDetails", () => {
       ui.getAllByText("Simulation shows this transaction will fail"),
     ).toHaveLength(1)
   })
+
+  it("shows a call with no annotation as a contract interaction", () => {
+    // An approve call whose annotation did not arrive must not read as a
+    // transfer of 0 ETH to the token contract.
+    const ui = renderWithProviders(
+      <TransactionSignatureDetails
+        transactionRequest={{
+          ...createTransactionRequest({
+            to: POOL,
+            input:
+              "0x095ea7b30000000000000000000000002222222222222222222222222222222222222222ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+          }),
+          annotation: undefined,
+        }}
+      />,
+    )
+
+    expect(ui.getByText("Contract interaction")).toBeInTheDocument()
+    expect(
+      ui.getByText(
+        "Taho could not read what this transaction does. Check Raw data before you sign.",
+      ),
+    ).toBeInTheDocument()
+    expect(ui.queryByText("Spend Amount")).not.toBeInTheDocument()
+  })
+
+  it("shows a plain payment with no annotation as a transfer", () => {
+    const ui = renderWithProviders(
+      <TransactionSignatureDetails
+        transactionRequest={{
+          ...createTransactionRequest({ to: POOL, input: "0x", value: 1n }),
+          annotation: undefined,
+        }}
+      />,
+    )
+
+    expect(ui.queryByText("Contract interaction")).not.toBeInTheDocument()
+  })
 })

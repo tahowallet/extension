@@ -8,7 +8,10 @@ import SharedAddress from "../../../../Shared/SharedAddress"
 export default function ContractInteractionSummary({
   transactionRequest,
   annotation,
-}: TransactionSignatureSummaryProps<ContractInteraction>): ReactElement {
+  isUnchecked = false,
+}: TransactionSignatureSummaryProps<ContractInteraction | undefined> & {
+  isUnchecked?: boolean
+}): ReactElement {
   const { t } = useTranslation("translation", {
     keyPrefix: "signTransaction.contractInteraction",
   })
@@ -34,6 +37,7 @@ export default function ContractInteractionSummary({
             />
           )}
         </div>
+        {isUnchecked && <p className="unchecked">{t("uncheckedWarning")}</p>}
         <style jsx>
           {`
             .label {
@@ -41,6 +45,13 @@ export default function ContractInteractionSummary({
               font-size: 16px;
               line-height: 24px;
               margin-bottom: 4px;
+            }
+            .unchecked {
+              color: var(--attention);
+              font-size: 14px;
+              line-height: 20px;
+              text-align: center;
+              margin: 0 16px 16px;
             }
             .container {
               display: flex;
