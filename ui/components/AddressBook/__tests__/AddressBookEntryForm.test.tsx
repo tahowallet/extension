@@ -11,6 +11,8 @@ import { createAccountState } from "../../../tests/factories"
 const mockSave = jest.fn()
 jest.mock("@tallyho/tally-background/redux-slices/address-book", () => ({
   __esModule: true,
+  // The root reducer needs a reducer here, or it drops the address book state.
+  default: (state = { entries: [] }) => state,
   saveAddressBookEntry: (args: unknown) => () => mockSave(args),
   removeAddressBookEntry: () => () => undefined,
 }))
