@@ -252,6 +252,14 @@ export default class ReduxService extends BaseService<never> {
   private isSigningRequestOpen = false
 
   /**
+   * Counts signing calls to a signer that have not returned. Closing the
+   * popup ends a request but not a Ledger call that waits on the device, and
+   * that call's signature is emitted as a response to whichever request is
+   * open when it returns. See startSigningRequest.
+   */
+  private signingCallsInProgress = 0
+
+  /**
    * Counts transaction signing requests as they open and close. A transaction
    * update compares it before and after its slow lookups, so an update
    * started for one request never lands in the slot of the next one.
@@ -941,8 +949,9 @@ export default class ReduxService extends BaseService<never> {
       "requestSignature",
       async ({ request, accountSigner }) => {
         try {
-          const signedTransactionResult =
-            await this.signingService.signTransaction(request, accountSigner)
+          const signedTransactionResult = await this.signWithSigner(() =>
+            this.signingService.signTransaction(request, accountSigner),
+          )
           await this.store.dispatch(transactionSigned(signedTransactionResult))
         } catch (exception) {
           logger.error("Error signing transaction", exception)
@@ -956,11 +965,13 @@ export default class ReduxService extends BaseService<never> {
       "requestSignTypedData",
       async ({ typedData, account, accountSigner }) => {
         try {
-          const signedData = await this.signingService.signTypedData({
-            typedData,
-            account,
-            accountSigner,
-          })
+          const signedData = await this.signWithSigner(() =>
+            this.signingService.signTypedData({
+              typedData,
+              account,
+              accountSigner,
+            }),
+          )
           this.store.dispatch(signedTypedData(signedData))
         } catch (err) {
           logger.error("Error signing typed data", typedData, "error: ", err)
@@ -982,10 +993,8 @@ export default class ReduxService extends BaseService<never> {
           return
         }
 
-        const signedData = await this.signingService.signData(
-          account,
-          rawSigningData,
-          accountSigner,
+        const signedData = await this.signWithSigner(() =>
+          this.signingService.signData(account, rawSigningData, accountSigner),
         )
         this.store.dispatch(signedDataAction(signedData))
       },
@@ -2494,8 +2503,24 @@ export default class ReduxService extends BaseService<never> {
       logger.warn("Rejected a signing request while another one is open.")
       return false
     }
+    if (this.signingCallsInProgress > 0) {
+      logger.warn(
+        "Rejected a signing request while a signer is still signing for an earlier one.",
+      )
+      return false
+    }
     this.isSigningRequestOpen = true
     return true
+  }
+
+  /** Runs a call to a signer and counts it as in progress until it settles. */
+  private async signWithSigner<T>(sign: () => Promise<T>): Promise<T> {
+    this.signingCallsInProgress += 1
+    try {
+      return await sign()
+    } finally {
+      this.signingCallsInProgress -= 1
+    }
   }
 
   private onPopupDisconnected() {

@@ -10,6 +10,7 @@ import {
 import { setEVMNetworks } from "../../../redux-slices/networks"
 import { emitter as dappEmitter } from "../../../redux-slices/dapp"
 import { emitter as uiEmitter } from "../../../redux-slices/ui"
+import { signingSliceEmitter } from "../../../redux-slices/signing"
 import { AnalyticsEvent } from "../../../lib/posthog"
 
 describe("ReduxService", () => {
@@ -174,6 +175,86 @@ describe("ReduxService", () => {
 
       removers.forEach((remover) => expect(remover).not.toHaveBeenCalled())
       expect(dispatch).not.toHaveBeenCalled()
+    })
+  })
+
+  describe("while a signer is still signing", () => {
+    it("refuses a new signing request until the signer call returns", async () => {
+      const internalEthereumProviderService = { emitter: new Emittery() }
+      const signingService = {
+        emitter: new Emittery(),
+        prepareForSigningRequest: () => Promise.resolve(),
+      }
+      const service = Object.assign(Object.create(ReduxService.prototype), {
+        internalEthereumProviderService,
+        signingService,
+        chainService: { pollBlockPricesForNetwork: jest.fn() },
+        store: { dispatch: jest.fn() },
+        isSigningRequestOpen: false,
+        signingCallsInProgress: 0,
+      })
+      await ReduxService.prototype.connectInternalEthereumProviderService.call(
+        service,
+      )
+
+      const signDataRequest = (origin: string) => {
+        const resolver = jest.fn()
+        const rejecter = jest.fn()
+        return {
+          resolver,
+          rejecter,
+          emitted: internalEthereumProviderService.emitter.emit(
+            "signDataRequest",
+            {
+              payload: {
+                account: {
+                  address: "0x0000000000000000000000000000000000000001",
+                  network: ETHEREUM,
+                },
+                rawSigningData: "0x00",
+                signingData: "0x00",
+                messageType: "eip191",
+              },
+              origin,
+              resolver,
+              rejecter,
+            },
+          ),
+        }
+      }
+
+      // Site A's request opens, and its Ledger call starts.
+      const siteA = signDataRequest("https://a.test")
+      await siteA.emitted
+      let finishLedgerCall: () => void = () => {}
+      const ledgerCall = service.signWithSigner(
+        () =>
+          new Promise<void>((resolve) => {
+            finishLedgerCall = resolve
+          }),
+      )
+
+      // Closing the popup rejects A, but the device is still waiting.
+      await signingSliceEmitter.emit("signatureRejected")
+      expect(siteA.rejecter).toHaveBeenCalled()
+
+      const siteB = signDataRequest("https://b.test")
+      await siteB.emitted
+      expect(siteB.rejecter).toHaveBeenCalled()
+
+      // A's signature arrives and reaches no one.
+      await signingService.emitter.emit("personalSigningResponse", {
+        type: "success-data",
+        signedData: "0xsigned",
+      })
+      expect(siteB.resolver).not.toHaveBeenCalled()
+
+      finishLedgerCall()
+      await ledgerCall
+
+      const siteC = signDataRequest("https://c.test")
+      await siteC.emitted
+      expect(siteC.rejecter).not.toHaveBeenCalled()
     })
   })
 })
