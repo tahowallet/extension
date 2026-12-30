@@ -17,7 +17,6 @@ import {
 import { createSmartContractAsset } from "../../tests/factories"
 
 const AGGREGATOR = new ethers.utils.Interface([
-  "function decimals() view returns (uint8)",
   "function latestRoundData() view returns (uint80 roundId, int256 answer, uint256 startedAt, uint256 updatedAt, uint80 answeredInRound)",
 ])
 
@@ -35,9 +34,9 @@ const feedProvider = ({
 }) => {
   const provider = {
     getCode: jest.fn(async () => code),
-    call: jest.fn(async ({ data }: { data?: string }) =>
-      data === AGGREGATOR.encodeFunctionData("decimals")
-        ? AGGREGATOR.encodeFunctionResult("decimals", [8])
+    call: jest.fn(async () =>
+      code === "0x"
+        ? "0x"
         : AGGREGATOR.encodeFunctionResult("latestRoundData", [
             1,
             answer,
@@ -81,13 +80,37 @@ describe("getUSDPriceForBaseAsset", () => {
     expect(provider.call).not.toHaveBeenCalled()
   })
 
-  it("skips a feed with no code instead of calling it", async () => {
+  it("sends one request per feed read, with no code or decimals lookups", async () => {
+    const provider = feedProvider({ answer: 2266_00000000n })
+
+    await getUSDPriceForBaseAsset(ETHEREUM, () => provider)
+
+    expect(provider.getCode).not.toHaveBeenCalled()
+    expect(provider.call).toHaveBeenCalledTimes(1)
+  })
+
+  it("reads Ethereum's BTC feed once for all BTC-based chains in a refresh", async () => {
+    const provider = feedProvider({ answer: 77_807_00000000n })
+
+    const pricePoints = await Promise.all(
+      [ROOTSTOCK, MEZO].map((network) =>
+        getUSDPriceForBaseAsset(network, () => provider),
+      ),
+    )
+
+    expect(provider.call).toHaveBeenCalledTimes(1)
+    expect(pricePoints.map((point) => point?.amounts[0])).toEqual([
+      77_807_0000000000n,
+      77_807_0000000000n,
+    ])
+  })
+
+  it("rejects when the feed has no code", async () => {
     const provider = feedProvider({ answer: 1n, code: "0x" })
 
-    expect(
-      await getUSDPriceForBaseAsset(ETHEREUM, () => provider),
-    ).toBeUndefined()
-    expect(provider.call).not.toHaveBeenCalled()
+    await expect(
+      getUSDPriceForBaseAsset(ETHEREUM, () => provider),
+    ).rejects.toBeInstanceOf(Error)
   })
 
   it("ignores a stale answer", async () => {

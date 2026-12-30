@@ -169,10 +169,65 @@ const BASE_ASSET_USD_FEEDS: {
   ),
 }
 
+/**
+ * Decimals of every feed above. Chainlink's USD feeds all answer with 8, so
+ * reading decimals() on each refresh would only double the requests.
+ */
+const USD_FEED_DECIMALS = 8
+
 const CHAINLINK_AGGREGATOR_INTERFACE = new ethers.utils.Interface([
-  "function decimals() view returns (uint8)",
   "function latestRoundData() view returns (uint80 roundId, int256 answer, uint256 startedAt, uint256 updatedAt, uint80 answeredInRound)",
 ])
+
+type FeedRound = { answer: bigint; updatedAt: bigint }
+
+const feedReadsInFlight = new WeakMap<
+  ContractReader,
+  Map<string, Promise<FeedRound>>
+>()
+
+/**
+ * Reads a feed's latest round. Concurrent reads of one feed through one
+ * provider share a request: Rootstock and both Mezo chains all read
+ * Ethereum's BTC / USD feed in the same price refresh.
+ */
+function readLatestRound(
+  provider: ContractReader,
+  feedAddress: string,
+): Promise<FeedRound> {
+  const inFlight =
+    feedReadsInFlight.get(provider) ?? new Map<string, Promise<FeedRound>>()
+  feedReadsInFlight.set(provider, inFlight)
+
+  const key = feedAddress.toLowerCase()
+  const existing = inFlight.get(key)
+  if (existing !== undefined) {
+    return existing
+  }
+
+  const read = provider
+    .call({
+      to: feedAddress,
+      data: CHAINLINK_AGGREGATOR_INTERFACE.encodeFunctionData(
+        "latestRoundData",
+      ),
+    })
+    .then((result) => {
+      const { answer, updatedAt } =
+        CHAINLINK_AGGREGATOR_INTERFACE.decodeFunctionResult(
+          "latestRoundData",
+          result,
+        )
+      return {
+        answer: BigInt(answer.toString()),
+        updatedAt: BigInt(updatedAt.toString()),
+      }
+    })
+    .finally(() => inFlight.delete(key))
+  inFlight.set(key, read)
+
+  return read
+}
 
 /** Feeds update at least daily; anything older has stopped. */
 const MAX_FEED_AGE_SECONDS = 26 * 60 * 60
@@ -180,7 +235,9 @@ const MAX_FEED_AGE_SECONDS = 26 * 60 * 60
 /**
  * Reads the USD price of a network's base asset from its Chainlink feed.
  * Resolves to undefined when the network has no feed, the feed's chain has
- * no provider, or the feed is missing or stale.
+ * no provider, or the feed is stale. The feeds are fixed addresses checked
+ * by hand, so their code is not looked up before each read; a feed with no
+ * code makes the read reject.
  */
 export async function getUSDPriceForBaseAsset(
   network: EVMNetwork,
@@ -188,35 +245,21 @@ export async function getUSDPriceForBaseAsset(
 ): Promise<PricePoint | undefined> {
   const feed = BASE_ASSET_USD_FEEDS[network.chainID]
   const provider = feed && providerFor(feed.feedNetwork)
-  if (
-    feed === undefined ||
-    provider === undefined ||
-    !(await hasContractCode(provider, feed.feedAddress))
-  ) {
+  if (feed === undefined || provider === undefined) {
     return undefined
   }
 
-  const read = async (functionName: string) =>
-    CHAINLINK_AGGREGATOR_INTERFACE.decodeFunctionResult(
-      functionName,
-      await provider.call({
-        to: feed.feedAddress,
-        data: CHAINLINK_AGGREGATOR_INTERFACE.encodeFunctionData(functionName),
-      }),
-    )
+  const { answer: price, updatedAt } = await readLatestRound(
+    provider,
+    feed.feedAddress,
+  )
 
-  const [[feedDecimals], { answer, updatedAt }] = await Promise.all([
-    read("decimals"),
-    read("latestRoundData"),
-  ])
-
-  const price = BigInt(answer.toString())
-  const ageSeconds = Date.now() / 1000 - Number(updatedAt.toString())
+  const ageSeconds = Date.now() / 1000 - Number(updatedAt)
   if (price <= 0n || ageSeconds > MAX_FEED_AGE_SECONDS) {
     return undefined
   }
 
-  const decimalShift = USD.decimals - Number(feedDecimals)
+  const decimalShift = USD.decimals - USD_FEED_DECIMALS
   const usdAmount =
     decimalShift >= 0
       ? price * 10n ** BigInt(decimalShift)

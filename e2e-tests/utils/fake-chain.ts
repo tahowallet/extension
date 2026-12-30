@@ -118,6 +118,12 @@ const ERC20_INTERFACE = new utils.Interface([
 
 const BALANCE_OF_SELECTOR = ERC20_INTERFACE.getSighash("balanceOf")
 
+const PRICE_FEED_INTERFACE = new utils.Interface([
+  "function latestRoundData() view returns (uint80 roundId, int256 answer, uint256 startedAt, uint256 updatedAt, uint80 answeredInRound)",
+])
+const LATEST_ROUND_DATA_SELECTOR =
+  PRICE_FEED_INTERFACE.getSighash("latestRoundData")
+
 const ENS_REGISTRY = "0x00000000000c2e074ec69a0dfb2997ba6c7d2e1e"
 const ENS_RESOLVER_SELECTOR = "0x0178b8bf"
 
@@ -325,6 +331,19 @@ export default class FakeChain {
       data?.startsWith(ENS_RESOLVER_SELECTOR)
     ) {
       return `0x${"00".repeat(32)}`
+    }
+
+    // A Chainlink price feed, asked for its latest round; every base asset
+    // is $2,000. The wallet reads no other contract with this call.
+    if (data?.startsWith(LATEST_ROUND_DATA_SELECTOR)) {
+      const now = Math.floor(Date.now() / 1000)
+      return PRICE_FEED_INTERFACE.encodeFunctionResult("latestRoundData", [
+        1,
+        2_000n * 10n ** 8n,
+        now,
+        now,
+        1,
+      ])
     }
 
     if (
