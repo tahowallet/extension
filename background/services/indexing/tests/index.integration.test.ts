@@ -18,7 +18,7 @@ mock.module("@ethersproject/web", () => {
   return { ...actual, fetchJson: fetchJsonStub }
 })
 
-import IndexingService from ".."
+import IndexingService, { OPEN_WINDOW_PRICE_REFRESH_MS } from ".."
 import type { AccountBalance } from "../../../accounts"
 import type { AssetTransfer } from "../../../assets"
 import type { AnyEVMTransaction } from "../../../networks"
@@ -986,6 +986,86 @@ describe("IndexingService", () => {
       expect(
         error.mock.calls.filter(([line]) => /price/i.test(String(line))),
       ).toEqual([])
+    })
+  })
+
+  describe("prices while a window is open", () => {
+    let now: number
+    let refreshBasePrices: Mock<() => Promise<void>>
+    let refreshTokenPrices: Mock<() => Promise<void>>
+    let intervals: (() => void)[]
+
+    beforeEach(() => {
+      now = 1_000_000_000_000
+      jest.spyOn(Date, "now").mockImplementation(() => now)
+      refreshBasePrices = jest
+        .spyOn(
+          indexingService as unknown as {
+            getBaseAssetsPrices: () => Promise<void>
+          },
+          "getBaseAssetsPrices",
+        )
+        .mockResolvedValue(undefined)
+      refreshTokenPrices = jest
+        .spyOn(
+          indexingService as unknown as {
+            getTrackedAssetsPrices: () => Promise<void>
+          },
+          "getTrackedAssetsPrices",
+        )
+        .mockResolvedValue(undefined)
+
+      intervals = []
+      jest.spyOn(globalThis, "setInterval").mockImplementation(((
+        callback: () => void,
+      ) => {
+        intervals.push(callback)
+        return intervals.length as unknown as ReturnType<typeof setInterval>
+      }) as typeof setInterval)
+      jest.spyOn(globalThis, "clearInterval").mockImplementation(() => {})
+    })
+
+    afterEach(() => {
+      jest.restoreAllMocks()
+    })
+
+    it("refreshes prices when the first window opens", () => {
+      const stop = indexingService.watchPrices()
+
+      expect(refreshBasePrices).toHaveBeenCalledTimes(1)
+      expect(refreshTokenPrices).toHaveBeenCalledTimes(1)
+      stop()
+    })
+
+    it("leaves prices alone when a window opens within a minute of a refresh", () => {
+      indexingService.watchPrices()()
+      now += 20_000
+      indexingService.watchPrices()()
+
+      expect(refreshBasePrices).toHaveBeenCalledTimes(1)
+    })
+
+    it("refreshes once a minute while a window stays open", () => {
+      const stop = indexingService.watchPrices()
+      expect(intervals).toHaveLength(1)
+
+      now += OPEN_WINDOW_PRICE_REFRESH_MS
+      intervals[0]()
+
+      expect(refreshBasePrices).toHaveBeenCalledTimes(2)
+      stop()
+    })
+
+    it("stops the minute refresh once every window has closed", () => {
+      const closePopup = indexingService.watchPrices()
+      const closeSigningWindow = indexingService.watchPrices()
+      expect(intervals).toHaveLength(1)
+
+      closePopup()
+      expect(clearInterval).not.toHaveBeenCalled()
+      closeSigningWindow()
+      closeSigningWindow()
+      expect(clearInterval).toHaveBeenCalledTimes(1)
     })
   })
 

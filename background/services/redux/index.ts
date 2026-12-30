@@ -2470,11 +2470,13 @@ export default class ReduxService extends BaseService<never> {
     if (port.name !== POPUP_MONITOR_PORT_NAME) return
 
     const openTime = Date.now()
+    const stopWatchingPrices = this.indexingService.watchPrices()
 
     const originalNetworkName =
       this.store.getState().ui.selectedAccount.network.name
 
     port.onDisconnect.addListener(() => {
+      stopWatchingPrices()
       const networkNameAtClose =
         this.store.getState().ui.selectedAccount.network.name
       this.analyticsService.sendAnalyticsEvent(AnalyticsEvent.UI_SHOWN, {
