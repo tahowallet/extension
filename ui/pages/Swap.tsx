@@ -51,6 +51,7 @@ import ApproveQuoteBtn from "../components/Swap/ApproveQuoteButton"
 import SwapQuoteAmounts from "../components/Swap/SwapQuoteAmounts"
 import {
   useSwapQuote,
+  isQuoteForCurrentSwap,
   getSellAssetAmounts,
   getOwnedSellAssetAmounts,
 } from "../utils/swap"
@@ -361,6 +362,22 @@ export default function Swap(): ReactElement {
 
   const handleExecuteSwap = useCallback(async () => {
     if (sellAsset && buyAsset && quote) {
+      // The Review swap button is disabled while a new price loads, but the
+      // quote is checked here too: executing an old quote would sign a swap
+      // of assets or amounts that the form no longer shows.
+      if (
+        !isQuoteForCurrentSwap(quote, {
+          sellAsset,
+          buyAsset,
+          sellAmount,
+          buyAmount,
+        })
+      ) {
+        logger.warn("Refused to execute a swap quote for an earlier selection.")
+        setIsLoading(false)
+        return
+      }
+
       const finalQuote = await dispatch(fetchSwapQuote(quote.quoteRequest))
 
       if ("failure" in finalQuote) {
@@ -392,7 +409,16 @@ export default function Swap(): ReactElement {
         )
       }
     }
-  }, [dispatch, t, sellAsset, buyAsset, quote, currentNetwork.chainID])
+  }, [
+    dispatch,
+    t,
+    sellAsset,
+    buyAsset,
+    sellAmount,
+    buyAmount,
+    quote,
+    currentNetwork.chainID,
+  ])
 
   if (!networkSupportsSwaps(currentNetwork.chainID)) {
     return <Redirect to="/" />
