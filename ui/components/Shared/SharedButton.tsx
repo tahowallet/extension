@@ -75,6 +75,12 @@ export default function SharedButton(
   async function handleClick(
     e: React.MouseEvent<HTMLButtonElement, MouseEvent>,
   ) {
+    // pointer-events: none only stops the mouse. The disabled attribute
+    // takes the button out of the tab order, and this check covers a click
+    // that reaches the handler anyway.
+    if (isDisabled && hideEvents) {
+      return
+    }
     setIsClicked(true)
     onClick?.(e)
     if (linkTo) {
@@ -107,6 +113,8 @@ export default function SharedButton(
         { center },
       )}
       onClick={handleClick}
+      disabled={isDisabled && hideEvents}
+      aria-disabled={isDisabled}
       style={style}
     >
       {isShowingLoadingSpinner && (

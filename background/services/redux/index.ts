@@ -120,6 +120,7 @@ import {
 import logger from "../../lib/logger"
 import {
   rejectDataSignature,
+  selectIsSignInDomainMismatched,
   clearSigningState,
   signedTypedData,
   signedData as signedDataAction,
@@ -970,6 +971,17 @@ export default class ReduxService extends BaseService<never> {
     signingSliceEmitter.on(
       "requestSignData",
       async ({ rawSigningData, account, accountSigner }) => {
+        // The prompt blocks Sign for a sign-in message meant for another
+        // site, but the popup is not the only way to dispatch a sign, so the
+        // background checks again and rejects the request.
+        if (selectIsSignInDomainMismatched(this.store.getState())) {
+          logger.warn(
+            "Refused to sign a sign-in message for a different site than the one that sent it",
+          )
+          await this.store.dispatch(rejectDataSignature())
+          return
+        }
+
         const signedData = await this.signingService.signData(
           account,
           rawSigningData,
