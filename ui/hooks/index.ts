@@ -68,8 +68,17 @@ type PanelDescriptor = {
  * return switchablePanels
  * ```
  */
-export function useSwitchablePanels(panels: PanelDescriptor[]): JSX.Element {
-  const [panelNumber, setPanelNumber] = useState(0)
+/**
+ * Renders panels behind tabs. Pass `control` to keep the selected panel in
+ * the caller's state, so other parts of the page can switch it.
+ */
+export function useSwitchablePanels(
+  panels: PanelDescriptor[],
+  control?: { panelNumber: number; setPanelNumber: (x: number) => void },
+): JSX.Element {
+  const [ownPanelNumber, setOwnPanelNumber] = useState(0)
+  const panelNumber = control?.panelNumber ?? ownPanelNumber
+  const setPanelNumber = control?.setPanelNumber ?? setOwnPanelNumber
 
   // A lone panel needs no tab chrome, just its contents.
   if (panels.length === 1) {

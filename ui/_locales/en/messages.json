@@ -827,8 +827,12 @@
     "contractInteraction": {
       "title": "Contract interaction",
       "interactingWithLabel": "Interacting with",
-      "newlyCreatedContract": "Newly created contract",
-      "uncheckedWarning": "Taho could not read what this transaction does. Check Raw data before you sign."
+      "newlyCreatedContract": "Newly created contract"
+    },
+    "analysis": {
+      "analyzing": "Analyzing transaction",
+      "slow": "Analysis is taking too long",
+      "failed": "Analysis failed. Review <rawData>raw data</rawData> before signing."
     },
     "signTypedData": {
       "authorizeDeposit": "Authorize Deposit",

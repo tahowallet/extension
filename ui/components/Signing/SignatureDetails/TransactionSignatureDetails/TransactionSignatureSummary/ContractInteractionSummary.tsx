@@ -4,24 +4,37 @@ import { ContractInteraction } from "@tallyho/tally-background/services/enrichme
 import TransactionSignatureSummaryBody from "./TransactionSignatureSummaryBody"
 import { TransactionSignatureSummaryProps } from "./TransactionSignatureSummaryProps"
 import SharedAddress from "../../../../Shared/SharedAddress"
+import { SpendAmount } from "./TransferSummary"
+import { useBaseAssetAmount } from "./TransactionSignatureSummaryDefault"
+import TransactionKindIcon from "./TransactionKindIcon"
+import TransactionAnalysisStatus from "./TransactionAnalysisStatus"
 
+/**
+ * Shows a contract call: the contract and any base asset it sends. With no
+ * annotation, a status line says whether Taho is still analyzing the call or
+ * could not analyze it.
+ */
 export default function ContractInteractionSummary({
   transactionRequest,
   annotation,
-  isUnchecked = false,
+  analysis,
 }: TransactionSignatureSummaryProps<ContractInteraction | undefined> & {
-  isUnchecked?: boolean
+  analysis?: "analyzing" | "slow" | "failed"
 }): ReactElement {
   const { t } = useTranslation("translation", {
     keyPrefix: "signTransaction.contractInteraction",
   })
+  const sentAmount = useBaseAssetAmount(transactionRequest)
 
   return (
     <>
       <h1 className="serif_header title">{t("title")}</h1>
       <TransactionSignatureSummaryBody>
         <div className="container">
-          <div className="label">{t("interactingWithLabel")}</div>
+          <div className="label kind_label">
+            <TransactionKindIcon kind="contract-interaction" />
+            {t("interactingWithLabel")}
+          </div>
           {transactionRequest.to === undefined ? (
             t("newlyCreatedContract")
           ) : (
@@ -37,7 +50,15 @@ export default function ContractInteractionSummary({
             />
           )}
         </div>
-        {isUnchecked && <p className="unchecked">{t("uncheckedWarning")}</p>}
+        {transactionRequest.value > 0n && (
+          <>
+            <div className="divider" />
+            <SpendAmount assetAmount={sentAmount} />
+          </>
+        )}
+        {analysis !== undefined && (
+          <TransactionAnalysisStatus state={analysis} />
+        )}
         <style jsx>
           {`
             .label {
@@ -46,12 +67,16 @@ export default function ContractInteractionSummary({
               line-height: 24px;
               margin-bottom: 4px;
             }
-            .unchecked {
-              color: var(--attention);
-              font-size: 14px;
-              line-height: 20px;
-              text-align: center;
-              margin: 0 16px 16px;
+            .kind_label {
+              display: flex;
+              align-items: center;
+              gap: 8px;
+            }
+            .divider {
+              width: 80%;
+              height: 2px;
+              opacity: 60%;
+              background-color: var(--green-120);
             }
             .container {
               display: flex;

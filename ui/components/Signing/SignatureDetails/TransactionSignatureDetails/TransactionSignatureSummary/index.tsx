@@ -1,3 +1,8 @@
+import {
+  hasCallData,
+  selectIsTransactionAnnotationPending,
+  selectIsTransactionAnnotationSlow,
+} from "@tallyho/tally-background/redux-slices/selectors/transactionConstructionSelectors"
 import React, { ReactElement } from "react"
 import { TransactionSignatureSummaryProps } from "./TransactionSignatureSummaryProps"
 import TransferSummary from "./TransferSummary"
@@ -5,10 +10,7 @@ import SpendApprovalSummary from "./SpendApprovalSummary"
 import SwapAssetSummary from "./SwapAssetSummary"
 import TransactionSignatureSummaryDefault from "./TransactionSignatureSummaryDefault"
 import ContractInteractionSummary from "./ContractInteractionSummary"
-
-function hasCallData(input: string | null | undefined): boolean {
-  return input !== undefined && input !== null && input !== "" && input !== "0x"
-}
+import { useBackgroundSelector } from "../../../../../hooks"
 
 /**
  * Creates transaction type-specific summary blocks for use in parent
@@ -19,6 +21,17 @@ export default function TransactionSignatureSummary({
   transactionRequest,
   annotation,
 }: TransactionSignatureSummaryProps): ReactElement {
+  const isAnnotationPending = useBackgroundSelector(
+    selectIsTransactionAnnotationPending,
+  )
+  const isAnnotationSlow = useBackgroundSelector(
+    selectIsTransactionAnnotationSlow,
+  )
+  let pendingAnalysis: "analyzing" | "slow" | undefined
+  if (isAnnotationPending) {
+    pendingAnalysis = isAnnotationSlow ? "slow" : "analyzing"
+  }
+
   switch (annotation?.type) {
     case "asset-swap":
       return (
@@ -42,13 +55,8 @@ export default function TransactionSignatureSummary({
         />
       )
     case "contract-interaction":
-      return transactionRequest.value === BigInt(0) ? (
+      return (
         <ContractInteractionSummary
-          transactionRequest={transactionRequest}
-          annotation={annotation}
-        />
-      ) : (
-        <TransactionSignatureSummaryDefault
           transactionRequest={transactionRequest}
           annotation={annotation}
         />
@@ -61,12 +69,13 @@ export default function TransactionSignatureSummary({
         <ContractInteractionSummary
           transactionRequest={transactionRequest}
           annotation={undefined}
-          isUnchecked
+          analysis={pendingAnalysis ?? "failed"}
         />
       ) : (
         <TransactionSignatureSummaryDefault
           transactionRequest={transactionRequest}
           annotation={annotation}
+          analysis={pendingAnalysis}
         />
       )
   }

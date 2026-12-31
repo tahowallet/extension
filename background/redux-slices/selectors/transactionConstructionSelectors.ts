@@ -119,6 +119,19 @@ export const selectIsTransactionLoaded = createSelector(
   (status) => status === "loaded",
 )
 
+export const selectIsTransactionAnnotationPending = (state: {
+  transactionConstruction: TransactionConstruction
+}): boolean => state.transactionConstruction.isAnnotationPending ?? false
+
+export const selectIsTransactionAnnotationSlow = (state: {
+  transactionConstruction: TransactionConstruction
+}): boolean => state.transactionConstruction.isAnnotationSlow ?? false
+
+/** Whether a transaction request carries call data for a contract. */
+export function hasCallData(input: string | null | undefined): boolean {
+  return input !== undefined && input !== null && input !== "" && input !== "0x"
+}
+
 export const selectIsTransactionSigned = createSelector(
   (state: { transactionConstruction: TransactionConstruction }) =>
     state.transactionConstruction.status,
