@@ -6,6 +6,7 @@ import reducer, {
   transactionAnnotationSlow,
   transactionRequest,
 } from "../transaction-construction"
+import { selectIsSigningHeldForAnalysis } from "../selectors/transactionConstructionSelectors"
 import { createTransactionRequest } from "../../tests/factories"
 import type { TransactionAnnotation } from "../../services/enrichment"
 
@@ -64,10 +65,19 @@ describe("Transaction Construction Redux Slice", () => {
         }),
       )
 
-      it("marks a pending annotation as slow", () => {
+      it("marks a pending annotation as slow and ends the hold on signing", () => {
+        expect(
+          selectIsSigningHeldForAnalysis({
+            transactionConstruction: pendingCall,
+          }),
+        ).toBe(true)
+
         const slow = reducer(pendingCall, transactionAnnotationSlow())
 
         expect(slow.isAnnotationSlow).toBe(true)
+        expect(
+          selectIsSigningHeldForAnalysis({ transactionConstruction: slow }),
+        ).toBe(false)
       })
 
       it("leaves a request with its annotation alone", () => {
@@ -92,6 +102,23 @@ describe("Transaction Construction Redux Slice", () => {
         )
 
         expect(updated.isAnnotationSlow).toBe(false)
+      })
+
+      it("never holds signing on a plain send", () => {
+        const pendingSend = reducer(
+          initialState,
+          transactionRequest({
+            transactionRequest: createTransactionRequest({ input: "0x" }),
+            transactionLikelyFails: false,
+            isAnnotationPending: true,
+          }),
+        )
+
+        expect(
+          selectIsSigningHeldForAnalysis({
+            transactionConstruction: pendingSend,
+          }),
+        ).toBe(false)
       })
     })
   })

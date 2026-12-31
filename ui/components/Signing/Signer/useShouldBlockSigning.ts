@@ -1,5 +1,6 @@
 import {
   selectHasInsufficientFunds,
+  selectIsSigningHeldForAnalysis,
   selectIsSigningNetworkUnreachable,
 } from "@tallyho/tally-background/redux-slices/selectors/transactionConstructionSelectors"
 import {
@@ -19,6 +20,7 @@ export type SigningBlockReason =
   | "network-unreachable"
   | "unsaved-changes"
   | "insufficient-funds"
+  | "analysis-pending"
 
 /**
  * The message explaining a block, keyed rather than resolved — as with
@@ -34,6 +36,7 @@ const MESSAGE_I18N_KEY_BY_REASON = {
   "network-unreachable": "signTransaction.networkUnreachableTooltip",
   "unsaved-changes": "signTransaction.unsavedChangesTooltip",
   "insufficient-funds": undefined,
+  "analysis-pending": "signTransaction.analysisPendingTooltip",
 } as const
 
 /**
@@ -58,12 +61,16 @@ export default function useShouldBlockSigning(): {
   const isSignInDomainMismatched = useBackgroundSelector(
     selectIsSignInDomainMismatched,
   )
+  const isHeldForAnalysis = useBackgroundSelector(
+    selectIsSigningHeldForAnalysis,
+  )
 
   const blockReason: SigningBlockReason | undefined =
     (isSignInDomainMismatched && "sign-in-domain-mismatch") ||
     (isNetworkUnreachable && "network-unreachable") ||
     (additionalSigningStatus === "editing" && "unsaved-changes") ||
     (hasInsufficientFunds && "insufficient-funds") ||
+    (isHeldForAnalysis && "analysis-pending") ||
     undefined
 
   return {

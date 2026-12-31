@@ -15,6 +15,11 @@ import SharedButton, {
 import SharedTooltip from "../../Shared/SharedTooltip"
 import SharedNetworkIcon from "../../Shared/SharedNetworkIcon"
 
+/** A random wait of 0.5, 1, 1.5 or 2 seconds before signing unlocks. */
+function randomSignDelayMs(): number {
+  return Math.floor(Math.random() * 4 + 1) * 500
+}
+
 export type TransactionButtonProps = SharedButtonProps & {
   reactOnWindowFocus?: boolean
   showLoading?: boolean
@@ -53,7 +58,9 @@ export default function TransactionButton({
   */
   const delaySignButtonTimeout = useRef<number | undefined>()
 
-  const [isOnDelayToSign, setIsOnDelayToSign] = useState(false)
+  // A prompt can open under the cursor at an instant a site picks, so the
+  // delay also runs when the button first renders.
+  const [isOnDelayToSign, setIsOnDelayToSign] = useState(true)
   // Debounced unlock buttons because dispatching transaction events is async and can happen in batches
   const [unlockButtons, setUnlockButtons] = useDebounce(
     isTransactionDataReady,
@@ -91,16 +98,34 @@ export default function TransactionButton({
 
     if (document.hasFocus()) {
       delaySignButtonTimeout.current = window.setTimeout(
-        () => {
-          setIsOnDelayToSign(false)
-          // Random delay between 0.5 and 2 seconds
-        },
-        Math.floor(Math.random() * 4 + 1) * 500,
+        () => setIsOnDelayToSign(false),
+        randomSignDelayMs(),
       )
     } else {
       setIsOnDelayToSign(true)
     }
   }, [focusChangeNonce])
+
+  /*
+    When a button unlocks at an instant a site can predict, such as when a
+    transaction's analysis finishes, a click meant for the page under the
+    cursor can land on it. Unlocking starts the same random delay as a focus
+    change.
+  */
+  const wasDisabled = useRef(isDisabled)
+  useEffect(() => {
+    if (wasDisabled.current && !isDisabled) {
+      clearDelaySignButtonTimeout()
+      setIsOnDelayToSign(true)
+      if (document.hasFocus()) {
+        delaySignButtonTimeout.current = window.setTimeout(
+          () => setIsOnDelayToSign(false),
+          randomSignDelayMs(),
+        )
+      }
+    }
+    wasDisabled.current = isDisabled
+  }, [isDisabled])
 
   const renderButton = () => (
     <SharedButton
