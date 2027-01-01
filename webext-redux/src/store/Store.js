@@ -100,10 +100,20 @@ class Store {
       )
     }
 
+    // Applying the same diff twice can leave the state invalid, so each message
+    // is handled once.
+    const messageIds = new Set()
+
     this.serializedPortListener((message) => {
-      if (!message || message.channelName !== this.channelName) {
+      if (
+        !message ||
+        message.channelName !== this.channelName ||
+        messageIds.has(message.messageId)
+      ) {
         return
       }
+
+      messageIds.add(message.messageId)
 
       switch (message.type) {
         case STATE_TYPE:
@@ -160,6 +170,11 @@ class Store {
    * @param {object} state the new (partial) redux state
    */
   patchState(difference) {
+    // A patch only makes sense on top of the initial state.
+    if (!this.readyResolved) {
+      return
+    }
+
     this.state = this.patchStrategy(this.state, difference)
     this.listeners.forEach((l) => l())
   }
@@ -212,7 +227,14 @@ class Store {
             return
           }
 
-          const { error, value } = resp
+          const { error } = resp
+          let { value } = resp
+
+          try {
+            value = this.deserializer(value)
+          } catch {
+            // The value wasn't serialized, so it's used as it is.
+          }
 
           if (error) {
             const bgErr = new Error(`${backgroundErrPrefix}${error}`)
@@ -228,7 +250,7 @@ class Store {
 
   initializeStore(message) {
     if (message && message.type === FETCH_STATE_TYPE) {
-      this.replaceState(message.payload)
+      this.replaceState(this.deserializer(message.payload))
 
       // Resolve if readyPromise has not been resolved.
       if (!this.readyResolved) {

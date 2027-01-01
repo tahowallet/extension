@@ -2,7 +2,14 @@ import sinon from "sinon"
 
 import { createWrapStore } from "../src"
 import shallowDiff from "../src/strategies/shallowDiff/diff"
-import { DISPATCH_TYPE, STATE_TYPE, PATCH_STATE_TYPE } from "../src/constants"
+import {
+  DISPATCH_TYPE,
+  FETCH_STATE_TYPE,
+  STATE_TYPE,
+  PATCH_STATE_TYPE,
+} from "../src/constants"
+
+const EXTENSION_ORIGIN = "chrome-extension://taho/"
 
 describe("wrapStore", function () {
   const channelName = "test"
@@ -21,6 +28,7 @@ describe("wrapStore", function () {
     // Mock chrome.runtime API
     self.chrome = {
       runtime: {
+        getURL: (path) => `${EXTENSION_ORIGIN}${path}`,
         onMessage: {
           addListener: () => {},
         },
@@ -47,6 +55,7 @@ describe("wrapStore", function () {
 
     self.chrome = {
       runtime: {
+        getURL: (path) => `${EXTENSION_ORIGIN}${path}`,
         onMessage: {
           addListener: (fn) => listeners.onMessage.push(fn),
         },
@@ -87,7 +96,7 @@ describe("wrapStore", function () {
         channelName,
         payload,
       }
-      sender = {}
+      sender = { url: `${EXTENSION_ORIGIN}popup.html` }
       callback = () => {} // noop.  Maybe should validate it is invoked?
     })
 
@@ -107,6 +116,47 @@ describe("wrapStore", function () {
           }),
         ),
       ).toBe(true)
+    })
+
+    it.each([
+      ["a content script", { url: "https://dapp.test/" }],
+      [
+        "a page whose address contains the extension's",
+        { url: "https://dapp.test/chrome-extension://taho/" },
+      ],
+      ["another extension", { url: "chrome-extension://other/popup.html" }],
+      ["a sender without a URL", {}],
+    ])(
+      "should not answer dispatches or state requests from %s",
+      async function (_, otherSender) {
+        const sendResponse = sinon.spy()
+
+        createWrapStore({ channelName })(store)
+        listeners.onMessage.forEach((l) => {
+          l(message, otherSender, sendResponse)
+          l({ type: FETCH_STATE_TYPE, channelName }, otherSender, sendResponse)
+        })
+
+        await Promise.resolve()
+
+        expect(store.dispatch.called).toBe(false)
+        expect(sendResponse.called).toBe(false)
+      },
+    )
+
+    it("should serialize the state it answers a request with", async function () {
+      const sendResponse = sinon.spy()
+
+      createWrapStore({ channelName })(store, { serializer: JSON.stringify })
+      listeners.onMessage.forEach((l) =>
+        l({ type: FETCH_STATE_TYPE, channelName }, sender, sendResponse),
+      )
+
+      await Promise.resolve()
+
+      expect(sendResponse.args).toStrictEqual([
+        [{ type: FETCH_STATE_TYPE, payload: "{}" }],
+      ])
     })
 
     it("should not dispatch actions received on onMessage for other ports", function () {
@@ -153,7 +203,7 @@ describe("wrapStore", function () {
   })
 
   it("should serialize initial state and subsequent patches correctly", function () {
-    const sendMessage = (self.chrome.tabs.sendMessage = sinon.spy())
+    const sendMessage = (self.chrome.runtime.sendMessage = sinon.spy())
 
     // Mock store subscription
     const subscribers = []
@@ -199,12 +249,12 @@ describe("wrapStore", function () {
     }
 
     expect(sendMessage.calledTwice).toStrictEqual(true)
-    expect(sendMessage.firstCall.args[1]).toStrictEqual(expectedSetupMessage)
-    expect(sendMessage.secondCall.args[1]).toStrictEqual(expectedPatchMessage)
+    expect(sendMessage.firstCall.args[0]).toMatchObject(expectedSetupMessage)
+    expect(sendMessage.secondCall.args[0]).toMatchObject(expectedPatchMessage)
   })
 
   it("should use the provided diff strategy", function () {
-    const sendMessage = (self.chrome.tabs.sendMessage = sinon.spy())
+    const sendMessage = (self.chrome.runtime.sendMessage = sinon.spy())
 
     // Mock store subscription
     const subscribers = []
@@ -252,7 +302,7 @@ describe("wrapStore", function () {
     }
 
     expect(sendMessage.calledTwice).toStrictEqual(true)
-    expect(sendMessage.secondCall.args[1]).toStrictEqual(expectedPatchMessage)
+    expect(sendMessage.secondCall.args[0]).toMatchObject(expectedPatchMessage)
   })
 
   describe("when validating options", function () {
@@ -297,40 +347,48 @@ describe("wrapStore", function () {
     })
   })
 
-  it("should send a safety message to all tabs once initialized", function () {
-    const tabs = [123, 456, 789, 1011, 1213]
-    const tabResponders = []
+  it("should send state to extension pages and not to tabs", function () {
     const store = {
       dispatch: sinon.spy(),
-      subscribe: () => {
-        return () => ({})
-      },
+      subscribe: () => () => ({}),
       getState: () => ({}),
     }
+    self.chrome.runtime.sendMessage = sinon.spy()
+    self.chrome.tabs.sendMessage = sinon.spy()
 
-    self.chrome = {
-      runtime: {
-        onMessage: {
-          addListener: () => {},
-        },
-        onConnectExternal: {
-          addListener: () => {},
-        },
-        sendMessage: () => {},
-      },
-      tabs: {
-        query: (tabObject, cb) => {
-          cb(tabs)
-        },
-        sendMessage: (tabId) => {
-          tabResponders.push(tabId)
-        },
-      },
+    createWrapStore({ channelName })(store)
+
+    expect(self.chrome.runtime.sendMessage.calledOnce).toBe(true)
+    expect(self.chrome.tabs.sendMessage.called).toBe(false)
+  })
+
+  it("should let the diff strategy send patches later", function () {
+    const sendMessage = (self.chrome.runtime.sendMessage = sinon.spy())
+    const subscribers = []
+    const store = {
+      subscribe: (subscriber) => subscribers.push(subscriber),
+      getState: () => ({ a: 1 }),
     }
-    const wrapStore = createWrapStore({ channelName })
+    let sendPatch
+    const diffStrategy = (_oldObj, _newObj, send) => {
+      sendPatch = send
+      return []
+    }
 
-    wrapStore(store)
+    createWrapStore({ channelName })(store, { diffStrategy })
+    subscribers.forEach((subscriber) => subscriber())
+    expect(sendMessage.callCount).toBe(1)
 
-    expect(tabResponders.length).toBe(5)
+    sendPatch({ a: 1 }, ["diff"])
+    expect(sendMessage.callCount).toBe(2)
+    expect(sendMessage.secondCall.args[0]).toMatchObject({
+      type: PATCH_STATE_TYPE,
+      channelName,
+      payload: ["diff"],
+    })
+
+    // Every message has its own ID, which stores use to handle it only once.
+    const ids = sendMessage.args.map(([{ messageId }]) => messageId)
+    expect(new Set(ids).size).toBe(2)
   })
 })

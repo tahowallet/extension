@@ -2,7 +2,7 @@
 // restoring it from local storage, and connecting it efficiently to the popup
 // proxy stores.
 import browser from "webextension-polyfill"
-import { alias, createWrapStore } from "webext-redux"
+import { alias, createWrapStore } from "@tallyho/webext-redux"
 import { Middleware, configureStore, isPlain } from "@reduxjs/toolkit"
 
 import { debounce } from "lodash"

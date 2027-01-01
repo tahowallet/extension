@@ -136,6 +136,36 @@ describe("Store", function () {
       expect(store.replaceState.firstCall.args[0]).toStrictEqual(payload)
     })
 
+    it("should handle each message once", function () {
+      const store = new Store({ channelName })
+      store.replaceState = sinon.spy()
+
+      const [l] = listeners
+      const message = {
+        type: STATE_TYPE,
+        channelName,
+        messageId: "1",
+        payload: { a: 1 },
+      }
+
+      l(message)
+      l(message)
+      expect(store.replaceState.callCount).toBe(1)
+
+      l({ ...message, messageId: "2" })
+      expect(store.replaceState.callCount).toBe(2)
+    })
+
+    it("should deserialize the initial state", function () {
+      self.chrome.runtime.sendMessage = sinon.spy()
+      const store = new Store({ channelName, deserializer: JSON.parse })
+      const respond = self.chrome.runtime.sendMessage.firstCall.args[2]
+
+      respond({ type: FETCH_STATE_TYPE, payload: '{"a":1}' })
+
+      expect(store.getState()).toStrictEqual({ a: 1 })
+    })
+
     it("should set the initial state to empty object by default", function () {
       const store = new Store({ channelName })
 
@@ -242,8 +272,17 @@ describe("Store", function () {
   })
 
   describe("#patchState()", function () {
+    it("should ignore patches until the store has its initial state", function () {
+      const store = new Store({ channelName, state: { b: 1 } })
+
+      store.patchState([{ key: "a", value: 1, change: DIFF_STATUS_UPDATED }])
+
+      expect(store.getState()).toStrictEqual({ b: 1 })
+    })
+
     it("should patch the state of the store", function () {
       const store = new Store({ channelName, state: { b: 1 } })
+      store.initializeStore({ type: FETCH_STATE_TYPE, payload: { b: 1 } })
 
       expect(store.getState()).toStrictEqual({ b: 1 })
 
@@ -266,6 +305,10 @@ describe("Store", function () {
         channelName,
         state: { a: 1, b: 5 },
         patchStrategy,
+      })
+      store.initializeStore({
+        type: FETCH_STATE_TYPE,
+        payload: { a: 1, b: 5 },
       })
 
       expect(store.getState()).toStrictEqual({ a: 1, b: 5 })
@@ -389,6 +432,14 @@ describe("Store", function () {
         p = store.dispatch({ a: "a" })
 
       return expect(p).resolves.toBe("hello")
+    })
+
+    it("should deserialize the action's result", async function () {
+      const store = new Store({ channelName, deserializer: JSON.parse })
+      self.chrome.runtime.sendMessage = (_data, _options, cb) =>
+        cb({ value: '{"payload":"hello"}' })
+
+      expect(await store.dispatch({ a: "a" })).toBe("hello")
     })
 
     it("should return a promise that rejects with an action error", function () {

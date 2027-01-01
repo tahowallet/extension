@@ -9,13 +9,11 @@
   "author": "Tyler Shaddix",
   "license": "MIT",
   "dependencies": {
-    "lodash.assignin": "^4.2.0"
+    "lodash.assignin": "^4.2.0",
+    "redux": "^4.1.1"
   },
   "devDependencies": {
     "lodash.clonedeep": "^4.5.0",
     "sinon": "^14.0.1"
-  },
-  "peerDependencies": {
-    "redux": ">= 3 <= 5"
   }
 }

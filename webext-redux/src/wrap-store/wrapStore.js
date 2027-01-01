@@ -69,11 +69,24 @@ const defaultOpts = {
 export default ({ channelName = defaultOpts.channelName } = defaultOpts) => {
   const browserAPI = getBrowserAPI()
 
-  const filterStateMessages = (message) =>
-    message.type === FETCH_STATE_TYPE && message.channelName === channelName
+  const extensionOrigin = browserAPI.runtime.getURL("")
 
-  const filterActionMessages = (message) =>
-    message.type === DISPATCH_TYPE && message.channelName === channelName
+  /**
+   * Only this extension's own pages may read the state or dispatch actions. A
+   * content script's sender URL is the web page it runs in.
+   */
+  const isExtensionSender = (sender) =>
+    Boolean(sender?.url?.startsWith(extensionOrigin))
+
+  const filterStateMessages = (message, sender) =>
+    message.type === FETCH_STATE_TYPE &&
+    message.channelName === channelName &&
+    isExtensionSender(sender)
+
+  const filterActionMessages = (message, sender) =>
+    message.type === DISPATCH_TYPE &&
+    message.channelName === channelName &&
+    isExtensionSender(sender)
 
   // Setup message listeners synchronously to avoid dropping messages if the
   // extension is woken by a message.
@@ -137,29 +150,36 @@ export default ({ channelName = defaultOpts.channelName } = defaultOpts) => {
         }
       }
 
+      // State goes to extension pages only. Content scripts run in every site's
+      // tab and read no store state, so a copy sent to a tab would only put
+      // wallet state inside that site's page.
       browserAPI.runtime.sendMessage(...args, onErrorCallback)
-      // We will broadcast state changes to all tabs to sync state across content scripts
-      return browserAPI.tabs.query({}, (tabs) => {
-        for (const tab of tabs) {
-          browserAPI.tabs.sendMessage(tab.id, ...args, onErrorCallback)
-        }
-      })
     })
+
+    let lastMessageId = 0
+    const getNextMessageId = () => `${Date.now()}-${lastMessageId++}`
 
     let currentState = store.getState()
 
+    const sendPatch = (newState, diff) => {
+      currentState = newState
+
+      serializedMessagePoster({
+        type: PATCH_STATE_TYPE,
+        payload: diff,
+        channelName, // Notifying what store is broadcasting the state changes
+        messageId: getNextMessageId(),
+      })
+    }
+
     const patchState = () => {
       const newState = store.getState()
-      const diff = diffStrategy(currentState, newState)
+      // The strategy can return no diff and call sendPatch itself later, as
+      // when it batches updates.
+      const diff = diffStrategy(currentState, newState, sendPatch)
 
       if (diff.length) {
-        currentState = newState
-
-        serializedMessagePoster({
-          type: PATCH_STATE_TYPE,
-          payload: diff,
-          channelName, // Notifying what store is broadcasting the state changes
-        })
+        sendPatch(newState, diff)
       }
     }
 
@@ -171,6 +191,7 @@ export default ({ channelName = defaultOpts.channelName } = defaultOpts) => {
       type: STATE_TYPE,
       payload: currentState,
       channelName, // Notifying what store is broadcasting the state changes
+      messageId: getNextMessageId(),
     })
 
     /**
@@ -182,7 +203,7 @@ export default ({ channelName = defaultOpts.channelName } = defaultOpts) => {
 
       sendResponse({
         type: FETCH_STATE_TYPE,
-        payload: state,
+        payload: serializer(state),
       })
     })
 

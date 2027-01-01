@@ -1,6 +1,6 @@
 import browser from "webextension-polyfill"
 
-import { Store as ProxyStore } from "webext-redux"
+import { Store as ProxyStore } from "@tallyho/webext-redux"
 import { produce } from "immer"
 import { Action, ThunkAction, ThunkDispatch } from "@reduxjs/toolkit"
 

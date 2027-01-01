@@ -1,7 +1,31 @@
-> Taho maintains this copy. It started from upstream's
-> [v4.0.0](https://github.com/tshaddix/webext-redux/tree/v4.0.0), the last
-> release of a project that is no longer maintained. The rest of this file is
-> upstream's documentation.
+# Taho's copy of webext-redux
+
+Taho maintains this copy, which mirrors the background store into extension
+pages. It started from upstream's
+[v4.0.0](https://github.com/tshaddix/webext-redux/tree/v4.0.0), the last
+release of a project that is no longer maintained. It differs from that
+release in these ways:
+
+1. **Patches apply once.** Every state message carries an ID, and the
+   receiving store drops IDs it has already seen. Applying a diff twice could
+   leave the UI store in an invalid state.
+2. **No patches before the initial state.** The store ignores patches until it
+   has its initial state.
+3. **Serialize everything.** The configured serializer and deserializer also
+   run on the initial state fetch, and the deserializer on dispatch responses,
+   not only on broadcast updates.
+4. **Diff strategies can send patches later.** A diff strategy receives a
+   function that sends a patch, so it can batch updates.
+5. **Only this extension's pages can talk to the background store.** The
+   background ignores state requests and dispatches unless the sender's URL
+   starts with `runtime.getURL("")`, this extension's own origin. A content
+   script's sender URL is the page it runs in, so a content script can't
+   dispatch actions or fetch state.
+6. **State goes to extension pages only.** The background doesn't send state
+   to tabs, where content scripts run.
+
+The rest of this file is upstream's documentation. Where it describes using
+a store in a content script, it no longer applies.
 
 # WebExt Redux
 
