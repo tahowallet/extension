@@ -1,4 +1,4 @@
-import diffObjects from './diff';
+import diffObjects from "./diff"
 
 /**
  * A higher order function that takes a `shouldContinue` function
@@ -14,6 +14,6 @@ import diffObjects from './diff';
  */
 export default function makeDiff(shouldContinue) {
   return function (oldObj, newObj) {
-    return diffObjects(oldObj, newObj, shouldContinue);
-  };
+    return diffObjects(oldObj, newObj, shouldContinue)
+  }
 }

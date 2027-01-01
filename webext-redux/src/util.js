@@ -4,19 +4,19 @@
  * function will throw an error.
  */
 export function getBrowserAPI() {
-  let api;
+  let api
 
   try {
     // eslint-disable-next-line no-undef
-    api = self.chrome || self.browser || browser;
+    api = self.chrome || self.browser || browser
   } catch (error) {
     // eslint-disable-next-line no-undef
-    api = browser;
+    api = browser
   }
 
   if (!api) {
-    throw new Error("Browser API is not present");
+    throw new Error("Browser API is not present")
   }
 
-  return api;
+  return api
 }

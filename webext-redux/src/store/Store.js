@@ -1,27 +1,27 @@
-import assignIn from 'lodash.assignin';
+import assignIn from "lodash.assignin"
 
 import {
   DISPATCH_TYPE,
   FETCH_STATE_TYPE,
   STATE_TYPE,
   PATCH_STATE_TYPE,
-  DEFAULT_CHANNEL_NAME
-} from '../constants';
-import { withSerializer, withDeserializer, noop } from "../serialization";
-import shallowDiff from '../strategies/shallowDiff/patch';
-import {getBrowserAPI} from '../util';
+  DEFAULT_CHANNEL_NAME,
+} from "../constants"
+import { withSerializer, withDeserializer, noop } from "../serialization"
+import shallowDiff from "../strategies/shallowDiff/patch"
+import { getBrowserAPI } from "../util"
 
-const backgroundErrPrefix = '\nLooks like there is an error in the background page. ' +
-  'You might want to inspect your background page for more details.\n';
-
+const backgroundErrPrefix =
+  "\nLooks like there is an error in the background page. " +
+  "You might want to inspect your background page for more details.\n"
 
 const defaultOpts = {
   channelName: DEFAULT_CHANNEL_NAME,
   state: {},
   serializer: noop,
   deserializer: noop,
-  patchStrategy: shallowDiff
-};
+  patchStrategy: shallowDiff,
+}
 
 class Store {
   /**
@@ -38,38 +38,52 @@ class Store {
    * incoming messages. Use one of the included patching strategies or a custom
    * patching function. (default is shallow diff).
    */
-  constructor({channelName = defaultOpts.channelName, state = defaultOpts.state, serializer = defaultOpts.serializer, deserializer = defaultOpts.deserializer, patchStrategy = defaultOpts.patchStrategy} = defaultOpts) {
+  constructor({
+    channelName = defaultOpts.channelName,
+    state = defaultOpts.state,
+    serializer = defaultOpts.serializer,
+    deserializer = defaultOpts.deserializer,
+    patchStrategy = defaultOpts.patchStrategy,
+  } = defaultOpts) {
     if (!channelName) {
-      throw new Error('channelName is required in options');
+      throw new Error("channelName is required in options")
     }
-    if (typeof serializer !== 'function') {
-      throw new Error('serializer must be a function');
+    if (typeof serializer !== "function") {
+      throw new Error("serializer must be a function")
     }
-    if (typeof deserializer !== 'function') {
-      throw new Error('deserializer must be a function');
+    if (typeof deserializer !== "function") {
+      throw new Error("deserializer must be a function")
     }
-    if (typeof patchStrategy !== 'function') {
-      throw new Error('patchStrategy must be one of the included patching strategies or a custom patching function');
+    if (typeof patchStrategy !== "function") {
+      throw new Error(
+        "patchStrategy must be one of the included patching strategies or a custom patching function",
+      )
     }
 
-    this.channelName = channelName;
-    this.readyResolved = false;
-    this.readyPromise = new Promise(resolve => this.readyResolve = resolve);
+    this.channelName = channelName
+    this.readyResolved = false
+    this.readyPromise = new Promise((resolve) => (this.readyResolve = resolve))
 
-    this.browserAPI = getBrowserAPI();
-    this.initializeStore = this.initializeStore.bind(this);
+    this.browserAPI = getBrowserAPI()
+    this.initializeStore = this.initializeStore.bind(this)
 
     // We request the latest available state data to initialise our store
     this.browserAPI.runtime.sendMessage(
-      { type: FETCH_STATE_TYPE, channelName }, undefined, this.initializeStore
-    );
+      { type: FETCH_STATE_TYPE, channelName },
+      undefined,
+      this.initializeStore,
+    )
 
-    this.deserializer = deserializer;
-    this.serializedPortListener = withDeserializer(deserializer)((...args) => this.browserAPI.runtime.onMessage.addListener(...args));
-    this.serializedMessageSender = withSerializer(serializer)((...args) => this.browserAPI.runtime.sendMessage(...args));
-    this.listeners = [];
-    this.state = state;
-    this.patchStrategy = patchStrategy;
+    this.deserializer = deserializer
+    this.serializedPortListener = withDeserializer(deserializer)((...args) =>
+      this.browserAPI.runtime.onMessage.addListener(...args),
+    )
+    this.serializedMessageSender = withSerializer(serializer)((...args) =>
+      this.browserAPI.runtime.sendMessage(...args),
+    )
+    this.listeners = []
+    this.state = state
+    this.patchStrategy = patchStrategy
 
     /**
      * Determine if the message should be run through the deserializer. We want
@@ -83,49 +97,49 @@ class Store {
         Boolean(message) &&
         typeof message.type === "string" &&
         message.channelName === this.channelName
-      );
-    };
+      )
+    }
 
-    this.serializedPortListener(message => {
+    this.serializedPortListener((message) => {
       if (!message || message.channelName !== this.channelName) {
-        return;
+        return
       }
 
       switch (message.type) {
         case STATE_TYPE:
-          this.replaceState(message.payload);
+          this.replaceState(message.payload)
 
           if (!this.readyResolved) {
-            this.readyResolved = true;
-            this.readyResolve();
+            this.readyResolved = true
+            this.readyResolve()
           }
-          break;
+          break
 
         case PATCH_STATE_TYPE:
-          this.patchState(message.payload);
-          break;
+          this.patchState(message.payload)
+          break
 
         default:
-          // do nothing
+        // do nothing
       }
-    }, shouldDeserialize);
+    }, shouldDeserialize)
 
-    this.dispatch = this.dispatch.bind(this); // add this context to dispatch
-    this.getState = this.getState.bind(this); // add this context to getState
-    this.subscribe = this.subscribe.bind(this); // add this context to subscribe
+    this.dispatch = this.dispatch.bind(this) // add this context to dispatch
+    this.getState = this.getState.bind(this) // add this context to getState
+    this.subscribe = this.subscribe.bind(this) // add this context to subscribe
   }
 
   /**
-  * Returns a promise that resolves when the store is ready. Optionally a callback may be passed in instead.
-  * @param [function] callback An optional callback that may be passed in and will fire when the store is ready.
-  * @return {object} promise A promise that resolves when the store has established a connection with the background page.
-  */
+   * Returns a promise that resolves when the store is ready. Optionally a callback may be passed in instead.
+   * @param [function] callback An optional callback that may be passed in and will fire when the store is ready.
+   * @return {object} promise A promise that resolves when the store has established a connection with the background page.
+   */
   ready(cb = null) {
     if (cb !== null) {
-      return this.readyPromise.then(cb);
+      return this.readyPromise.then(cb)
     }
 
-    return this.readyPromise;
+    return this.readyPromise
   }
 
   /**
@@ -134,11 +148,11 @@ class Store {
    * @return {function}          An unsubscribe function which can be called to remove the listener from state updates
    */
   subscribe(listener) {
-    this.listeners.push(listener);
+    this.listeners.push(listener)
 
     return () => {
-      this.listeners = this.listeners.filter((l) => l !== listener);
-    };
+      this.listeners = this.listeners.filter((l) => l !== listener)
+    }
   }
 
   /**
@@ -146,8 +160,8 @@ class Store {
    * @param {object} state the new (partial) redux state
    */
   patchState(difference) {
-    this.state = this.patchStrategy(this.state, difference);
-    this.listeners.forEach((l) => l());
+    this.state = this.patchStrategy(this.state, difference)
+    this.listeners.forEach((l) => l())
   }
 
   /**
@@ -155,9 +169,9 @@ class Store {
    * @param  {object} state The new state for the store
    */
   replaceState(state) {
-    this.state = state;
+    this.state = state
 
-    this.listeners.forEach((l) => l());
+    this.listeners.forEach((l) => l())
   }
 
   /**
@@ -165,14 +179,14 @@ class Store {
    * @return {object} the current store state
    */
   getState() {
-    return this.state;
+    return this.state
   }
 
   /**
    * Stub function to stay consistent with Redux Store API. No-op.
    */
   replaceReducer() {
-    return;
+    return
   }
 
   /**
@@ -186,40 +200,43 @@ class Store {
         {
           type: DISPATCH_TYPE,
           channelName: this.channelName,
-          payload: data
-        }, null, (resp) => {
+          payload: data,
+        },
+        null,
+        (resp) => {
           if (!resp) {
-            const error = this.browserAPI.runtime.lastError;
-            const bgErr = new Error(`${backgroundErrPrefix}${error}`);
+            const error = this.browserAPI.runtime.lastError
+            const bgErr = new Error(`${backgroundErrPrefix}${error}`)
 
-            reject(assignIn(bgErr, error));
-            return;
+            reject(assignIn(bgErr, error))
+            return
           }
 
-          const {error, value} = resp;
+          const { error, value } = resp
 
           if (error) {
-            const bgErr = new Error(`${backgroundErrPrefix}${error}`);
+            const bgErr = new Error(`${backgroundErrPrefix}${error}`)
 
-            reject(assignIn(bgErr, error));
+            reject(assignIn(bgErr, error))
           } else {
-            resolve(value && value.payload);
+            resolve(value && value.payload)
           }
-        });
-    });
+        },
+      )
+    })
   }
 
   initializeStore(message) {
     if (message && message.type === FETCH_STATE_TYPE) {
-      this.replaceState(message.payload);
+      this.replaceState(message.payload)
 
       // Resolve if readyPromise has not been resolved.
       if (!this.readyResolved) {
-        this.readyResolved = true;
-        this.readyResolve();
+        this.readyResolved = true
+        this.readyResolve()
       }
     }
   }
 }
 
-export default Store;
+export default Store

@@ -2,40 +2,53 @@ import {
   DIFF_STATUS_ARRAY_UPDATED,
   DIFF_STATUS_KEYS_UPDATED,
   DIFF_STATUS_REMOVED,
-  DIFF_STATUS_UPDATED
-} from '../constants';
-import { getPatch as getArrayPatch } from './arrayDiff';
+  DIFF_STATUS_UPDATED,
+} from "../constants"
+import { getPatch as getArrayPatch } from "./arrayDiff"
 
-const objectConstructor = ({}).constructor;
+const objectConstructor = {}.constructor
 
 function isObject(o) {
-  return typeof o === "object" && o !== null && o.constructor === objectConstructor;
+  return (
+    typeof o === "object" && o !== null && o.constructor === objectConstructor
+  )
 }
 
 function shouldTreatAsValue(oldObj, newObj) {
-  const bothAreArrays = Array.isArray(oldObj) && Array.isArray(newObj);
+  const bothAreArrays = Array.isArray(oldObj) && Array.isArray(newObj)
 
-  return (!isObject(newObj) && !bothAreArrays) || typeof newObj !== typeof oldObj;
+  return (
+    (!isObject(newObj) && !bothAreArrays) || typeof newObj !== typeof oldObj
+  )
 }
 
 function diffValues(oldObj, newObj, shouldContinue, context) {
   // If it's null, use the current value
   if (oldObj === null) {
-    return { change: DIFF_STATUS_UPDATED, value: newObj };
+    return { change: DIFF_STATUS_UPDATED, value: newObj }
   }
 
   // If it's a non-object, or if the type is changing, or if it's an array,
   // just go with the current value.
-  if (shouldTreatAsValue(oldObj, newObj) || !shouldContinue(oldObj, newObj, context)) {
-    return { change: DIFF_STATUS_UPDATED, value: newObj };
+  if (
+    shouldTreatAsValue(oldObj, newObj) ||
+    !shouldContinue(oldObj, newObj, context)
+  ) {
+    return { change: DIFF_STATUS_UPDATED, value: newObj }
   }
 
   if (Array.isArray(oldObj) && Array.isArray(newObj)) {
-    return { change: DIFF_STATUS_ARRAY_UPDATED, value: getArrayPatch(oldObj, newObj) };
+    return {
+      change: DIFF_STATUS_ARRAY_UPDATED,
+      value: getArrayPatch(oldObj, newObj),
+    }
   }
 
   // If it's an object, compute the differences for each key.
-  return { change: DIFF_STATUS_KEYS_UPDATED, value: diffObjects(oldObj, newObj, shouldContinue, context) };
+  return {
+    change: DIFF_STATUS_KEYS_UPDATED,
+    value: diffObjects(oldObj, newObj, shouldContinue, context),
+  }
 }
 
 /**
@@ -53,8 +66,13 @@ function diffValues(oldObj, newObj, shouldContinue, context) {
  * Return false to stop diffing and treat everything under the current key as an updated value
  * @param {*} context
  */
-export default function diffObjects(oldObj, newObj, shouldContinue = () => true, context = []) {
-  const difference = [];
+export default function diffObjects(
+  oldObj,
+  newObj,
+  shouldContinue = () => true,
+  context = [],
+) {
+  const difference = []
 
   // For each key in the current state,
   // get the differences in values.
@@ -62,20 +80,26 @@ export default function diffObjects(oldObj, newObj, shouldContinue = () => true,
     if (oldObj[key] !== newObj[key]) {
       difference.push({
         key,
-        ...diffValues(oldObj[key], newObj[key], shouldContinue, context.concat(key))
-      });
+        ...diffValues(
+          oldObj[key],
+          newObj[key],
+          shouldContinue,
+          context.concat(key),
+        ),
+      })
     }
-  });
+  })
 
   // For each key previously present,
   // record its deletion.
-  Object.keys(oldObj).forEach(key => {
+  Object.keys(oldObj).forEach((key) => {
     if (!newObj.hasOwnProperty(key)) {
       difference.push({
-        key, change: DIFF_STATUS_REMOVED
-      });
+        key,
+        change: DIFF_STATUS_REMOVED,
+      })
     }
-  });
+  })
 
-  return difference;
+  return difference
 }

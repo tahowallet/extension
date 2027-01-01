@@ -178,6 +178,20 @@
         "webext-redux": "^4.0.0",
       },
     },
+    "webext-redux": {
+      "name": "@tallyho/webext-redux",
+      "version": "4.0.0",
+      "dependencies": {
+        "lodash.assignin": "^4.2.0",
+      },
+      "devDependencies": {
+        "lodash.clonedeep": "^4.5.0",
+        "sinon": "^14.0.1",
+      },
+      "peerDependencies": {
+        "redux": ">= 3 <= 5",
+      },
+    },
     "window-provider": {
       "name": "@tallyho/window-provider",
       "version": "0.0.1",
@@ -674,6 +688,8 @@
     "@tallyho/tally-background": ["@tallyho/tally-background@workspace:background"],
 
     "@tallyho/tally-ui": ["@tallyho/tally-ui@workspace:ui"],
+
+    "@tallyho/webext-redux": ["@tallyho/webext-redux@workspace:webext-redux"],
 
     "@tallyho/window-provider": ["@tallyho/window-provider@workspace:window-provider"],
 

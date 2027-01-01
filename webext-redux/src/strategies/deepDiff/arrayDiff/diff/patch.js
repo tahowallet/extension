@@ -1,4 +1,4 @@
-import bestSubSequence from "./lcs";
+import bestSubSequence from "./lcs"
 
 /**
  * Computes the patch necessary to turn array a into array b.
@@ -8,12 +8,10 @@ import bestSubSequence from "./lcs";
  * @param compareFunc the comparison function used to determine equality (a, b) => boolean
  * @return {object} the computed patch
  */
-export function getPatch(
-  a, b,
-  compareFunc = (ia, ib) => ia === ib) {
-  const patch = [];
-  let lastAdd = null;
-  let lastRemove = null;
+export function getPatch(a, b, compareFunc = (ia, ib) => ia === ib) {
+  const patch = []
+  let lastAdd = null
+  let lastRemove = null
 
   /**
    *
@@ -27,17 +25,22 @@ export function getPatch(
    */
   function pushChange(
     type,
-    oldArr, oldStart, oldEnd,
-    newArr, newStart, newEnd) {
+    oldArr,
+    oldStart,
+    oldEnd,
+    newArr,
+    newStart,
+    newEnd,
+  ) {
     if (type === "same") {
       if (lastRemove) {
-        patch.push(lastRemove);
+        patch.push(lastRemove)
       }
       if (lastAdd) {
-        patch.push(lastAdd);
+        patch.push(lastAdd)
       }
-      lastRemove = null;
-      lastAdd = null;
+      lastRemove = null
+      lastAdd = null
     } else if (type === "remove") {
       if (!lastRemove) {
         lastRemove = {
@@ -45,15 +48,15 @@ export function getPatch(
           oldPos: oldStart,
           newPos: newStart,
           items: [],
-        };
+        }
       }
       for (let i = oldStart; i < oldEnd; ++i) {
-        lastRemove.items.push(oldArr[i]);
+        lastRemove.items.push(oldArr[i])
       }
       if (lastAdd) {
-        lastAdd.oldPos += oldEnd - oldStart;
+        lastAdd.oldPos += oldEnd - oldStart
         if (lastRemove.oldPos === oldStart) {
-          lastRemove.newPos -= oldEnd - oldStart;
+          lastRemove.newPos -= oldEnd - oldStart
         }
       }
     } else if (type === "add") {
@@ -63,17 +66,17 @@ export function getPatch(
           oldPos: oldStart,
           newPos: newStart,
           items: [],
-        };
+        }
       }
       for (let i = newStart; i < newEnd; ++i) {
-        lastAdd.items.push(newArr[i]);
+        lastAdd.items.push(newArr[i])
       }
     }
   }
 
-  bestSubSequence(a, b, compareFunc, pushChange);
+  bestSubSequence(a, b, compareFunc, pushChange)
 
-  pushChange("same", [], 0, 0, [], 0, 0);
+  pushChange("same", [], 0, 0, [], 0, 0)
 
-  return patch;
+  return patch
 }

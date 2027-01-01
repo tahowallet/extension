@@ -21,21 +21,21 @@
  * });
  */
 export const createDeferredListener = (filter) => {
-  let resolve = () => {};
-  const fnPromise = new Promise((resolve_) => (resolve = resolve_));
+  let resolve = () => {}
+  const fnPromise = new Promise((resolve_) => (resolve = resolve_))
 
   const listener = (message, sender, sendResponse) => {
     if (!filter(message, sender, sendResponse)) {
-      return;
+      return
     }
 
     fnPromise.then((fn) => {
-      fn(message, sender, sendResponse);
-    });
+      fn(message, sender, sendResponse)
+    })
 
     // Allow response to be async
-    return true;
-  };
+    return true
+  }
 
-  return { setListener: resolve, listener };
-};
+  return { setListener: resolve, listener }
+}

@@ -49,6 +49,7 @@
     "background",
     "provider-bridge",
     "provider-bridge-shared",
+    "webext-redux",
     "window-provider"
   ],
   "dependencies": {

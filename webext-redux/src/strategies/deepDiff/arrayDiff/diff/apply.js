@@ -6,25 +6,26 @@
  * @return {*[]} the patched array
  */
 export function applyPatch(a, patch) {
-  const segments = [];
+  const segments = []
 
-  let sameStart = 0;
+  let sameStart = 0
 
   for (let i = 0; i < patch.length; ++i) {
-    const patchItem = patch[i];
+    const patchItem = patch[i]
 
-    sameStart !== patchItem.oldPos && segments.push(a.slice(sameStart, patchItem.oldPos));
+    sameStart !== patchItem.oldPos &&
+      segments.push(a.slice(sameStart, patchItem.oldPos))
     if (patchItem.type === "add") {
-      segments.push(patchItem.items);
-      sameStart = patchItem.oldPos;
+      segments.push(patchItem.items)
+      sameStart = patchItem.oldPos
     } else if (patchItem.items) {
-      sameStart = patchItem.oldPos + patchItem.items.length;
+      sameStart = patchItem.oldPos + patchItem.items.length
     } else {
-      sameStart = patchItem.oldPos + patchItem.length;
+      sameStart = patchItem.oldPos + patchItem.length
     }
   }
-  sameStart !== a.length && segments.push(a.slice(sameStart));
+  sameStart !== a.length && segments.push(a.slice(sameStart))
 
   // eslint-disable-next-line prefer-reflect
-  return [].concat.apply([], segments);
+  return [].concat.apply([], segments)
 }

@@ -4,11 +4,11 @@ import {
   STATE_TYPE,
   PATCH_STATE_TYPE,
   DEFAULT_CHANNEL_NAME,
-} from "../constants";
-import { withSerializer, withDeserializer, noop } from "../serialization";
-import { getBrowserAPI } from "../util";
-import shallowDiff from "../strategies/shallowDiff/diff";
-import { createDeferredListener } from "../listener";
+} from "../constants"
+import { withSerializer, withDeserializer, noop } from "../serialization"
+import { getBrowserAPI } from "../util"
+import shallowDiff from "../strategies/shallowDiff/diff"
+import { createDeferredListener } from "../listener"
 
 /**
  * Responder for promisified results
@@ -22,16 +22,17 @@ const promiseResponder = (dispatchResult, send) => {
       send({
         error: null,
         value: res,
-      });
+      })
     })
     .catch((err) => {
-      console.error("error dispatching result:", err);
+      // oxlint-disable-next-line no-console -- the package has no logger
+      console.error("error dispatching result:", err)
       send({
         error: err.message,
         value: null,
-      });
-    });
-};
+      })
+    })
+}
 
 const defaultOpts = {
   channelName: DEFAULT_CHANNEL_NAME,
@@ -39,7 +40,7 @@ const defaultOpts = {
   serializer: noop,
   deserializer: noop,
   diffStrategy: shallowDiff,
-};
+}
 
 /**
  * @typedef {function} WrapStore
@@ -66,21 +67,21 @@ const defaultOpts = {
  * options. See {@link WrapStore}.
  */
 export default ({ channelName = defaultOpts.channelName } = defaultOpts) => {
-  const browserAPI = getBrowserAPI();
+  const browserAPI = getBrowserAPI()
 
   const filterStateMessages = (message) =>
-    message.type === FETCH_STATE_TYPE && message.channelName === channelName;
+    message.type === FETCH_STATE_TYPE && message.channelName === channelName
 
   const filterActionMessages = (message) =>
-    message.type === DISPATCH_TYPE && message.channelName === channelName;
+    message.type === DISPATCH_TYPE && message.channelName === channelName
 
   // Setup message listeners synchronously to avoid dropping messages if the
   // extension is woken by a message.
-  const stateProviderListener = createDeferredListener(filterStateMessages);
-  const actionListener = createDeferredListener(filterActionMessages);
+  const stateProviderListener = createDeferredListener(filterStateMessages)
+  const actionListener = createDeferredListener(filterActionMessages)
 
-  browserAPI.runtime.onMessage.addListener(stateProviderListener.listener);
-  browserAPI.runtime.onMessage.addListener(actionListener.listener);
+  browserAPI.runtime.onMessage.addListener(stateProviderListener.listener)
+  browserAPI.runtime.onMessage.addListener(actionListener.listener)
 
   return (
     store,
@@ -89,18 +90,18 @@ export default ({ channelName = defaultOpts.channelName } = defaultOpts) => {
       serializer = defaultOpts.serializer,
       deserializer = defaultOpts.deserializer,
       diffStrategy = defaultOpts.diffStrategy,
-    } = defaultOpts
+    } = defaultOpts,
   ) => {
     if (typeof serializer !== "function") {
-      throw new Error("serializer must be a function");
+      throw new Error("serializer must be a function")
     }
     if (typeof deserializer !== "function") {
-      throw new Error("deserializer must be a function");
+      throw new Error("deserializer must be a function")
     }
     if (typeof diffStrategy !== "function") {
       throw new Error(
-        "diffStrategy must be one of the included diffing strategies or a custom diff function"
-      );
+        "diffStrategy must be one of the included diffing strategies or a custom diff function",
+      )
     }
 
     /**
@@ -110,19 +111,20 @@ export default ({ channelName = defaultOpts.channelName } = defaultOpts) => {
       //  Only called with messages that pass the filterActionMessages filter.
       const action = Object.assign({}, request.payload, {
         _sender: sender,
-      });
+      })
 
-      let dispatchResult = null;
+      let dispatchResult = null
 
       try {
-        dispatchResult = store.dispatch(action);
+        dispatchResult = store.dispatch(action)
       } catch (e) {
-        dispatchResult = Promise.reject(e.message);
-        console.error(e);
+        dispatchResult = Promise.reject(e.message)
+        // oxlint-disable-next-line no-console -- the package has no logger
+        console.error(e)
       }
 
-      dispatchResponder(dispatchResult, sendResponse);
-    };
+      dispatchResponder(dispatchResult, sendResponse)
+    }
 
     /**
      * Setup for state updates
@@ -133,65 +135,65 @@ export default ({ channelName = defaultOpts.channelName } = defaultOpts) => {
           // do nothing - errors can be present
           // if no content script exists on receiver
         }
-      };
+      }
 
-      browserAPI.runtime.sendMessage(...args, onErrorCallback);
+      browserAPI.runtime.sendMessage(...args, onErrorCallback)
       // We will broadcast state changes to all tabs to sync state across content scripts
       return browserAPI.tabs.query({}, (tabs) => {
         for (const tab of tabs) {
-          browserAPI.tabs.sendMessage(tab.id, ...args, onErrorCallback);
+          browserAPI.tabs.sendMessage(tab.id, ...args, onErrorCallback)
         }
-      });
-    });
+      })
+    })
 
-    let currentState = store.getState();
+    let currentState = store.getState()
 
     const patchState = () => {
-      const newState = store.getState();
-      const diff = diffStrategy(currentState, newState);
+      const newState = store.getState()
+      const diff = diffStrategy(currentState, newState)
 
       if (diff.length) {
-        currentState = newState;
+        currentState = newState
 
         serializedMessagePoster({
           type: PATCH_STATE_TYPE,
           payload: diff,
           channelName, // Notifying what store is broadcasting the state changes
-        });
+        })
       }
-    };
+    }
 
     // Send patched state to listeners on every redux store state change
-    store.subscribe(patchState);
+    store.subscribe(patchState)
 
     // Send store's initial state
     serializedMessagePoster({
       type: STATE_TYPE,
       payload: currentState,
       channelName, // Notifying what store is broadcasting the state changes
-    });
+    })
 
     /**
      * State provider for content-script initialization
      */
     stateProviderListener.setListener((request, sender, sendResponse) => {
       // This listener is only called with messages that pass filterStateMessages
-      const state = store.getState();
+      const state = store.getState()
 
       sendResponse({
         type: FETCH_STATE_TYPE,
         payload: state,
-      });
-    });
+      })
+    })
 
     /**
      * Setup action handler
      */
-    const withPayloadDeserializer = withDeserializer(deserializer);
+    const withPayloadDeserializer = withDeserializer(deserializer)
 
     withPayloadDeserializer(actionListener.setListener)(
       dispatchResponse,
-      filterActionMessages
-    );
-  };
-};
+      filterActionMessages,
+    )
+  }
+}

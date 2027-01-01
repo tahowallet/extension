@@ -1,4 +1,4 @@
-import bestSubSequence from "./lcs";
+import bestSubSequence from "./lcs"
 
 /**
  * Computes the differences between the two arrays.
@@ -8,29 +8,27 @@ import bestSubSequence from "./lcs";
  * @param compareFunc the comparison function used to determine equality (a, b) => boolean
  * @return {object} the difference between the arrays
  */
-export function diff(
-  a, b,
-  compareFunc = (ia, ib) => ia === ib
-) {
+export function diff(a, b, compareFunc = (ia, ib) => ia === ib) {
   const ret = {
     removed: [],
     added: [],
-  };
+  }
 
   bestSubSequence(
-    a, b, compareFunc,
+    a,
+    b,
+    compareFunc,
     (type, oldArr, oldStart, oldEnd, newArr, newStart, newEnd) => {
       if (type === "add") {
         for (let i = newStart; i < newEnd; ++i) {
-          ret.added.push(newArr[i]);
+          ret.added.push(newArr[i])
         }
       } else if (type === "remove") {
         for (let i = oldStart; i < oldEnd; ++i) {
-          ret.removed.push(oldArr[i]);
+          ret.removed.push(oldArr[i])
         }
       }
-    }
-  );
-  return ret;
-
+    },
+  )
+  return ret
 }

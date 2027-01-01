@@ -1,7 +1,4 @@
-import {
-  DIFF_STATUS_UPDATED,
-  DIFF_STATUS_REMOVED
-} from '../constants';
+import { DIFF_STATUS_UPDATED, DIFF_STATUS_REMOVED } from "../constants"
 
 /**
  * Returns a new Object containing only the fields in `new` that differ from `old`
@@ -13,7 +10,7 @@ import {
  *   or `removed`.
  */
 export default function shallowDiff(oldObj, newObj) {
-  const difference = [];
+  const difference = []
 
   Object.keys(newObj).forEach((key) => {
     if (oldObj[key] !== newObj[key]) {
@@ -21,18 +18,18 @@ export default function shallowDiff(oldObj, newObj) {
         key,
         value: newObj[key],
         change: DIFF_STATUS_UPDATED,
-      });
+      })
     }
-  });
+  })
 
-  Object.keys(oldObj).forEach(key => {
+  Object.keys(oldObj).forEach((key) => {
     if (!newObj.hasOwnProperty(key)) {
       difference.push({
         key,
         change: DIFF_STATUS_REMOVED,
-      });
+      })
     }
-  });
+  })
 
-  return difference;
+  return difference
 }

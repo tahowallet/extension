@@ -1,10 +1,10 @@
-import * as redux from "redux";
+import * as redux from "redux"
 
-export type DiffStrategy = (oldObj: any, newObj: any) => any;
-export type PatchStrategy = (oldObj: any, patch: any) => any;
+export type DiffStrategy = (oldObj: any, newObj: any) => any
+export type PatchStrategy = (oldObj: any, patch: any) => any
 
 export class Store<S = any, A extends redux.Action = redux.AnyAction> {
-    /**
+  /**
    * Creates a new Proxy store
    * @param  {object} options
    * @param {string} options.channelName The name of the channel for this store.
@@ -19,56 +19,56 @@ export class Store<S = any, A extends redux.Action = redux.AnyAction> {
    * patching function. (default is shallow diff).
    */
   constructor(options?: {
-    channelName?: string;
-    state?: any;
-    serializer?: Function;
-    deserializer?: Function;
-    patchStrategy?: PatchStrategy;
-  });
+    channelName?: string
+    state?: any
+    serializer?: Function
+    deserializer?: Function
+    patchStrategy?: PatchStrategy
+  })
 
   /**
    * Returns a promise that resolves when the store is ready.
    * @return promise A promise that resolves when the store has established a connection with the background page.
    */
-  ready(): Promise<void>;
+  ready(): Promise<void>
 
   /**
    * Returns a promise that resolves when the store is ready.
    * @param callback An callback that will fire when the store is ready.
    * @return promise A promise that resolves when the store has established a connection with the background page.
    */
-  ready<S>(cb: () => S): Promise<S>;
+  ready<S>(cb: () => S): Promise<S>
 
   /**
    * Subscribes a listener function for all state changes
    * @param listener A listener function to be called when store state changes
    * @return An unsubscribe function which can be called to remove the listener from state updates
    */
-  subscribe(listener: () => void): () => void;
+  subscribe(listener: () => void): () => void
 
   /**
    * Replace the current state with a new state. Notifies all listeners of state change.
    * @param state The new state for the store
    */
-  replaceState(state: S): void;
+  replaceState(state: S): void
 
   /**
    * Replaces the state for only the keys in the updated state. Notifies all listeners of state change.
    * @param difference the new (partial) redux state
    */
-  patchState(difference: Array<any>): void;
+  patchState(difference: Array<any>): void
 
   /**
    * Stub function to stay consistent with Redux Store API. No-op.
    * @param nextReducer The reducer for the store to use instead.
    */
-  replaceReducer(nextReducer: redux.Reducer<S>): void;
+  replaceReducer(nextReducer: redux.Reducer<S>): void
 
   /**
    * Get the current state of the store
    * @return the current store state
    */
-  getState(): S;
+  getState(): S
 
   /**
    * Dispatch an action to the background using messaging passing
@@ -78,7 +78,7 @@ export class Store<S = any, A extends redux.Action = redux.AnyAction> {
    * wrap the result in a responsePromise that will resolve/reject based on the
    * action response from the background page
    */
-  dispatch<A>(data: A): A;
+  dispatch<A>(data: A): A
 
   /**
    * Interoperability point for observable/reactive libraries.
@@ -86,43 +86,38 @@ export class Store<S = any, A extends redux.Action = redux.AnyAction> {
    * For more information, see the observable proposal:
    * https://github.com/tc39/proposal-observable
    */
-  [Symbol.observable](): Observable<S>;
+  [Symbol.observable](): Observable<S>
 }
 
 type WrapStore<S, A extends redux.Action = redux.AnyAction> = (
   store: redux.Store<S, A>,
   configuration?: {
-    dispatchResponder?(
-      dispatchResult: any,
-      send: (response: any) => void
-    ): void;
-    serializer?: Function;
-    deserializer?: Function;
-    diffStrategy?: DiffStrategy;
-  }
-) => void;
+    dispatchResponder?(dispatchResult: any, send: (response: any) => void): void
+    serializer?: Function
+    deserializer?: Function
+    diffStrategy?: DiffStrategy
+  },
+) => void
 
 export function createWrapStore<
   S,
-  A extends redux.Action = redux.AnyAction
->(configuration?: {
-    channelName?: string;
-}): WrapStore<S, A>;
+  A extends redux.Action = redux.AnyAction,
+>(configuration?: { channelName?: string }): WrapStore<S, A>
 
 export function alias(aliases: {
-  [key: string]: (action: any) => any;
-}): redux.Middleware;
+  [key: string]: (action: any) => any
+}): redux.Middleware
 
 export function applyMiddleware(
   store: Store,
   ...middleware: redux.Middleware[]
-): Store;
+): Store
 
 /**
  * Function to remove listener added by `Store.subscribe()`.
  */
 export interface Unsubscribe {
-  (): void;
+  (): void
 }
 
 /**
@@ -139,14 +134,14 @@ export type Observable<T> = {
    * be used to unsubscribe the observable from the store, and prevent further
    * emission of values from the observable.
    */
-  subscribe: (observer: Observer<T>) => { unsubscribe: Unsubscribe };
-  [Symbol.observable](): Observable<T>;
-};
+  subscribe: (observer: Observer<T>) => { unsubscribe: Unsubscribe }
+  [Symbol.observable](): Observable<T>
+}
 
 /**
  * An Observer is used to receive data from an Observable, and is supplied as
  * an argument to subscribe.
  */
 export type Observer<T> = {
-  next?(value: T): void;
-};
+  next?(value: T): void
+}
