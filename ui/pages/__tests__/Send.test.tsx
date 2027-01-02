@@ -7,6 +7,7 @@ import { normalizeEVMAddress } from "@tallyho/tally-background/lib/utils"
 import { initialState as uiInitialState } from "@tallyho/tally-background/redux-slices/ui"
 import { createAccountData } from "@tallyho/tally-background/tests/factories"
 import type { AddressBookEntry } from "@tallyho/tally-background/redux-slices/address-book"
+import { SignerInternalTypes } from "@tallyho/tally-background/services/internal-signer"
 import Send from "../Send"
 import { renderWithProviders } from "../../tests/test-utils"
 import { TEST_ADDRESS } from "../../tests/factories"
@@ -27,6 +28,23 @@ jest.mock("@tallyho/tally-background/redux-slices/accounts", () => ({
   resolveNameOnNetwork: (args: unknown) => () => mockResolveNameOnNetwork(args),
   checkControlCompatibility: (args: unknown) => () =>
     mockCheckControlCompatibility(args),
+}))
+
+// The amount field checks the entered amount against the account's balances,
+// which these tests don't set up. Stand in a plain field that reports the
+// amount with no error, so Continue depends only on the recipient.
+jest.mock("../../components/Shared/SharedAssetInput", () => ({
+  __esModule: true,
+  default: ({
+    onAmountChange,
+  }: {
+    onAmountChange: (value: string, errorMessage: string | undefined) => void
+  }) => (
+    <input
+      placeholder="0.0"
+      onChange={(event) => onAmountChange(event.target.value, undefined)}
+    />
+  ),
 }))
 
 const mockTransferAsset = jest.fn()
@@ -67,6 +85,21 @@ const renderSend = (
             },
           },
           controlCompatibility: {},
+        },
+        // A signer for the account, so Continue is not disabled as for a
+        // read-only account.
+        internalSigner: {
+          keyrings: [
+            {
+              type: SignerInternalTypes.mnemonicBIP39S256,
+              id: "test-keyring",
+              path: null,
+              addresses: [TEST_ADDRESS],
+            },
+          ],
+          privateKeys: [],
+          metadata: {},
+          status: "unlocked",
         },
         ui: {
           ...uiInitialState,
@@ -129,7 +162,10 @@ describe("Send recipient name resolution", () => {
     fireEvent.change(ui.getByPlaceholderText("0.0"), {
       target: { value: "1" },
     })
-    expect(ui.getByRole("button", { name: "Continue" })).toBeEnabled()
+    expect(ui.getByRole("button", { name: "Continue" })).toHaveAttribute(
+      "aria-disabled",
+      "false",
+    )
   })
 
   it("resolves a name from Ethereum without a warning when control-compatible", async () => {
@@ -175,7 +211,11 @@ describe("Send recipient name resolution", () => {
     fireEvent.change(ui.getByPlaceholderText("0.0"), {
       target: { value: "1" },
     })
-    fireEvent.click(ui.getByRole("button", { name: "Continue" }))
+    const continueButton = ui.getByRole("button", { name: "Continue" })
+    await waitFor(() =>
+      expect(continueButton).toHaveAttribute("aria-disabled", "false"),
+    )
+    fireEvent.click(continueButton)
     await waitFor(() =>
       expect(mockTransferAsset).toHaveBeenCalledWith(
         expect.objectContaining({

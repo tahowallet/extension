@@ -118,6 +118,32 @@ export type QuoteUpdate = {
   amount: string
 }
 
+/**
+ * Returns true if the quote was made for the assets and amounts the swap
+ * form shows now. While a new price loads, the form already shows the new
+ * selection and the quote still holds the old one.
+ */
+export function isQuoteForCurrentSwap(
+  quote: QuoteUpdate,
+  current: {
+    sellAsset: SwappableAsset
+    buyAsset: SwappableAsset
+    sellAmount: string
+    buyAmount: string
+  },
+): boolean {
+  if (
+    !isSameAsset(quote.sellAsset, current.sellAsset) ||
+    !isSameAsset(quote.buyAsset, current.buyAsset)
+  ) {
+    return false
+  }
+
+  return quote.type === "getBuyAmount"
+    ? current.sellAmount === quote.amount && current.buyAmount === quote.quote
+    : current.buyAmount === quote.amount && current.sellAmount === quote.quote
+}
+
 export const fetchQuote = async ({
   type,
   amount,

@@ -22,6 +22,7 @@ import {
 import {
   EnrichedEVMTransactionSignatureRequest,
   EnrichedEVMTransactionRequest,
+  TransactionAnnotation,
 } from "../services/enrichment"
 
 import { createBackgroundAsyncThunk } from "./utils"
@@ -60,10 +61,33 @@ export type TransactionConstruction = {
   broadcastOnSign?: boolean
   transactionLikelyFails: boolean
   gasEstimationError?: string
+  /**
+   * True from when a transaction request is shown until its annotation
+   * arrives or fails. The prompt shows the request's base view meanwhile.
+   */
+  isAnnotationPending?: boolean
+  /**
+   * True once a pending annotation has taken TRANSACTION_ANNOTATION_SLOW_MS,
+   * until it arrives or fails.
+   */
+  isAnnotationSlow?: boolean
   estimatedFeesPerGas: { [chainID: string]: EstimatedFeesPerGas | undefined }
   customFeesPerGas?: EstimatedFeesPerGas["custom"]
   feeTypeSelected: NetworkFeeTypeChosen
 }
+
+/**
+ * How long a transaction prompt shows its loading view while the request's
+ * annotation resolves. After this it shows the base view and adds the
+ * annotation when it arrives.
+ */
+export const TRANSACTION_ANNOTATION_WAIT_MS = 3_000
+
+/**
+ * How long after a transaction request starts the prompt says that its
+ * analysis is taking too long, if the annotation has not arrived.
+ */
+export const TRANSACTION_ANNOTATION_SLOW_MS = 10_000
 
 export type EstimatedFeesPerGas = {
   baseFeePerGas?: bigint
@@ -176,12 +200,14 @@ const transactionSlice = createSlice({
           transactionRequest,
           transactionLikelyFails,
           gasEstimationError,
+          isAnnotationPending = false,
         },
       }: {
         payload: {
           transactionRequest: TransactionRequest
           transactionLikelyFails: boolean
           gasEstimationError?: string
+          isAnnotationPending?: boolean
         }
       },
     ) => {
@@ -194,6 +220,8 @@ const transactionSlice = createSlice({
         },
         transactionLikelyFails,
         gasEstimationError,
+        isAnnotationPending,
+        isAnnotationSlow: false,
       }
       const feeType = state.feeTypeSelected
       const { chainID } = transactionRequest.network
@@ -243,6 +271,30 @@ const transactionSlice = createSlice({
       }
 
       return newState
+    },
+    /**
+     * Adds the annotation of the request on screen, or ends the wait for one
+     * when it is undefined. The background checks that no newer update of the
+     * request has started before it dispatches this.
+     */
+    transactionAnnotated: (
+      immerState,
+      { payload: annotation }: { payload: TransactionAnnotation | undefined },
+    ) => {
+      if (immerState.transactionRequest && annotation !== undefined) {
+        immerState.transactionRequest.annotation = annotation
+      }
+      immerState.isAnnotationPending = false
+      immerState.isAnnotationSlow = false
+    },
+    /**
+     * Marks the pending annotation as slow. The background checks that no
+     * newer update of the request has started before it dispatches this.
+     */
+    transactionAnnotationSlow: (immerState) => {
+      if (immerState.isAnnotationPending) {
+        immerState.isAnnotationSlow = true
+      }
     },
     clearTransactionState: (
       state,
@@ -379,6 +431,8 @@ const transactionSlice = createSlice({
 
 export const {
   transactionRequest,
+  transactionAnnotated,
+  transactionAnnotationSlow,
   clearTransactionState,
   transactionLikelyFails,
   broadcastOnSign,

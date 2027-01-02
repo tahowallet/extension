@@ -100,6 +100,10 @@ import {
   estimatedFeesPerGas,
   emitter as transactionConstructionSliceEmitter,
   transactionRequest,
+  transactionAnnotated,
+  transactionAnnotationSlow,
+  TRANSACTION_ANNOTATION_SLOW_MS,
+  TRANSACTION_ANNOTATION_WAIT_MS,
   updateTransactionData,
   clearTransactionState,
   TransactionConstructionStatus,
@@ -120,6 +124,7 @@ import {
 import logger from "../../lib/logger"
 import {
   rejectDataSignature,
+  selectIsSignInDomainMismatched,
   clearSigningState,
   signedTypedData,
   signedData as signedDataAction,
@@ -182,7 +187,10 @@ import {
   getStoredActivityDetails,
 } from "../../redux-slices/utils/activities-utils"
 import { getRelevantTransactionAddresses } from "../enrichment/utils"
-import type { EnrichedEVMTransaction } from "../enrichment/types"
+import type {
+  EnrichedEVMTransaction,
+  EnrichedEVMTransactionSignatureRequest,
+} from "../enrichment/types"
 import { AccountSignerWithId } from "../../signing"
 import {
   AnyAssetMetadata,
@@ -249,6 +257,20 @@ export default class ReduxService extends BaseService<never> {
    * answer. See startSigningRequest.
    */
   private isSigningRequestOpen = false
+
+  /**
+   * Counts signing calls to a signer that have not returned. Closing the
+   * popup ends a request but not a Ledger call that waits on the device, and
+   * that call's signature is emitted as a response to whichever request is
+   * open when it returns. See startSigningRequest.
+   */
+  private signingCallsInProgress = 0
+
+  /**
+   * Counts transaction updates as they start, so an annotation that arrives
+   * after a newer update of the same request has started is dropped.
+   */
+  private transactionUpdateNumber = 0
 
   /**
    * Counts transaction signing requests as they open and close. A transaction
@@ -873,60 +895,7 @@ export default class ReduxService extends BaseService<never> {
 
     transactionConstructionSliceEmitter.on(
       "updateTransaction",
-      async (transaction) => {
-        const { network } = transaction
-        const generation = this.transactionRequestGeneration
-
-        const {
-          values: { maxFeePerGas, maxPriorityFeePerGas },
-        } = selectDefaultNetworkFeeSettings(this.store.getState())
-
-        const { transactionRequest: populatedRequest, gasEstimationError } =
-          await this.chainService.populatePartialTransactionRequest(
-            network,
-            { ...transaction },
-            { maxFeePerGas, maxPriorityFeePerGas },
-          )
-
-        // Create promise to pass into Promise.race
-        const getAnnotation = async () => {
-          const { annotation } =
-            await this.enrichmentService.enrichTransactionSignature(
-              network,
-              populatedRequest,
-              2 /* TODO desiredDecimals should be configurable */,
-            )
-          return annotation
-        }
-
-        const maybeEnrichedAnnotation = await Promise.race([
-          getAnnotation(),
-          // Wait 10 seconds before discarding enrichment
-          wait(10_000),
-        ])
-
-        if (maybeEnrichedAnnotation) {
-          populatedRequest.annotation = maybeEnrichedAnnotation
-        }
-
-        // Enrichment can take up to 10 seconds. If the request this update
-        // belongs to closed in that time, the slot may hold another request,
-        // and writing this one into it would change what the user signs.
-        if (generation !== this.transactionRequestGeneration) {
-          logger.warn(
-            "Dropped a transaction update for a request that is no longer open.",
-          )
-          return
-        }
-
-        this.store.dispatch(
-          transactionRequest({
-            transactionRequest: populatedRequest,
-            transactionLikelyFails: typeof gasEstimationError !== "undefined",
-            gasEstimationError,
-          }),
-        )
-      },
+      async (transaction) => this.updateTransactionRequest(transaction),
     )
 
     transactionConstructionSliceEmitter.on(
@@ -940,8 +909,9 @@ export default class ReduxService extends BaseService<never> {
       "requestSignature",
       async ({ request, accountSigner }) => {
         try {
-          const signedTransactionResult =
-            await this.signingService.signTransaction(request, accountSigner)
+          const signedTransactionResult = await this.signWithSigner(() =>
+            this.signingService.signTransaction(request, accountSigner),
+          )
           await this.store.dispatch(transactionSigned(signedTransactionResult))
         } catch (exception) {
           logger.error("Error signing transaction", exception)
@@ -955,11 +925,13 @@ export default class ReduxService extends BaseService<never> {
       "requestSignTypedData",
       async ({ typedData, account, accountSigner }) => {
         try {
-          const signedData = await this.signingService.signTypedData({
-            typedData,
-            account,
-            accountSigner,
-          })
+          const signedData = await this.signWithSigner(() =>
+            this.signingService.signTypedData({
+              typedData,
+              account,
+              accountSigner,
+            }),
+          )
           this.store.dispatch(signedTypedData(signedData))
         } catch (err) {
           logger.error("Error signing typed data", typedData, "error: ", err)
@@ -970,10 +942,19 @@ export default class ReduxService extends BaseService<never> {
     signingSliceEmitter.on(
       "requestSignData",
       async ({ rawSigningData, account, accountSigner }) => {
-        const signedData = await this.signingService.signData(
-          account,
-          rawSigningData,
-          accountSigner,
+        // The prompt blocks Sign for a sign-in message meant for another
+        // site, but the popup is not the only way to dispatch a sign, so the
+        // background checks again and rejects the request.
+        if (selectIsSignInDomainMismatched(this.store.getState())) {
+          logger.warn(
+            "Refused to sign a sign-in message for a different site than the one that sent it",
+          )
+          await this.store.dispatch(rejectDataSignature())
+          return
+        }
+
+        const signedData = await this.signWithSigner(() =>
+          this.signingService.signData(account, rawSigningData, accountSigner),
         )
         this.store.dispatch(signedDataAction(signedData))
       },
@@ -2449,11 +2430,13 @@ export default class ReduxService extends BaseService<never> {
     if (port.name !== POPUP_MONITOR_PORT_NAME) return
 
     const openTime = Date.now()
+    const stopWatchingPrices = this.indexingService.watchPrices()
 
     const originalNetworkName =
       this.store.getState().ui.selectedAccount.network.name
 
     port.onDisconnect.addListener(() => {
+      stopWatchingPrices()
       const networkNameAtClose =
         this.store.getState().ui.selectedAccount.network.name
       this.analyticsService.sendAnalyticsEvent(AnalyticsEvent.UI_SHOWN, {
@@ -2482,8 +2465,136 @@ export default class ReduxService extends BaseService<never> {
       logger.warn("Rejected a signing request while another one is open.")
       return false
     }
+    if (this.signingCallsInProgress > 0) {
+      logger.warn(
+        "Rejected a signing request while a signer is still signing for an earlier one.",
+      )
+      return false
+    }
     this.isSigningRequestOpen = true
     return true
+  }
+
+  /**
+   * Fills in a transaction request's fees and gas and shows it at once, then
+   * adds its annotation when enrichment finishes. Until then the prompt shows
+   * the request's base view, a contract interaction when it carries call data
+   * and a transfer when it does not, so a slow enrichment only delays detail.
+   */
+  async updateTransactionRequest(
+    transaction: EnrichedEVMTransactionSignatureRequest,
+  ): Promise<void> {
+    const { network } = transaction
+    const generation = this.transactionRequestGeneration
+    this.transactionUpdateNumber += 1
+    const updateNumber = this.transactionUpdateNumber
+
+    const {
+      values: { maxFeePerGas, maxPriorityFeePerGas },
+    } = selectDefaultNetworkFeeSettings(this.store.getState())
+
+    const { transactionRequest: populatedRequest, gasEstimationError } =
+      await this.chainService.populatePartialTransactionRequest(
+        network,
+        { ...transaction },
+        { maxFeePerGas, maxPriorityFeePerGas },
+      )
+
+    // Filling in fees and gas takes a network round trip. If the request
+    // this update belongs to closed in that time, the slot may hold another
+    // request, and writing this one into it would change what the user signs.
+    if (generation !== this.transactionRequestGeneration) {
+      logger.warn(
+        "Dropped a transaction update for a request that is no longer open.",
+      )
+      return
+    }
+
+    // A fee or gas change keeps the annotation on screen. A change to what
+    // the transaction does, like a new approval limit, needs a new one.
+    const shown =
+      this.store.getState().transactionConstruction.transactionRequest
+    const keepsAnnotation =
+      shown?.annotation !== undefined &&
+      shown.to === populatedRequest.to &&
+      shown.input === populatedRequest.input &&
+      shown.value === populatedRequest.value
+
+    const annotating = this.enrichmentService
+      .enrichTransactionSignature(
+        network,
+        populatedRequest,
+        2 /* TODO desiredDecimals should be configurable */,
+      )
+      .then((enriched) => ({ annotation: enriched.annotation }))
+      .catch((error) => {
+        logger.warn("Couldn't annotate a transaction request:", error)
+        return { annotation: undefined }
+      })
+    const slowAfter = wait(TRANSACTION_ANNOTATION_SLOW_MS).then(
+      () => "slow" as const,
+    )
+
+    // A request with nothing on screen yet keeps its loading view for a
+    // short while, so most prompts open with their details. A request
+    // that already shows an annotation is updated at once.
+    const earlyResult = keepsAnnotation
+      ? undefined
+      : await Promise.race([
+          annotating,
+          wait(TRANSACTION_ANNOTATION_WAIT_MS).then(() => undefined),
+        ])
+
+    const isCurrent = () =>
+      generation === this.transactionRequestGeneration &&
+      updateNumber === this.transactionUpdateNumber
+
+    // A newer update, or another request, replaced this one while it was
+    // being annotated, so the annotation may describe a different call.
+    if (!isCurrent()) {
+      return
+    }
+
+    populatedRequest.annotation = keepsAnnotation
+      ? shown.annotation
+      : earlyResult?.annotation
+
+    this.store.dispatch(
+      transactionRequest({
+        transactionRequest: populatedRequest,
+        transactionLikelyFails: typeof gasEstimationError !== "undefined",
+        gasEstimationError,
+        isAnnotationPending: earlyResult === undefined,
+      }),
+    )
+
+    if (earlyResult !== undefined) {
+      return
+    }
+
+    // The prompt warns, and stops holding signing, once the annotation has
+    // taken TRANSACTION_ANNOTATION_SLOW_MS.
+    if (
+      (await Promise.race([annotating, slowAfter])) === "slow" &&
+      isCurrent()
+    ) {
+      this.store.dispatch(transactionAnnotationSlow())
+    }
+
+    const { annotation } = await annotating
+    if (isCurrent()) {
+      this.store.dispatch(transactionAnnotated(annotation))
+    }
+  }
+
+  /** Runs a call to a signer and counts it as in progress until it settles. */
+  private async signWithSigner<T>(sign: () => Promise<T>): Promise<T> {
+    this.signingCallsInProgress += 1
+    try {
+      return await sign()
+    } finally {
+      this.signingCallsInProgress -= 1
+    }
   }
 
   private onPopupDisconnected() {

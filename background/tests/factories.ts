@@ -310,7 +310,7 @@ export const createTransactionRequest = (
   maxFeePerGas: 0n,
   maxPriorityFeePerGas: 0n,
   gasLimit: 0n,
-  chainID: "0",
+  chainID: ETHEREUM.chainID,
   network: ETHEREUM,
   broadcastOnSign: true,
   ...overrides,

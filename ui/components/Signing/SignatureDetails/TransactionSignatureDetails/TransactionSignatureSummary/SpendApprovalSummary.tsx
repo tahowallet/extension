@@ -145,7 +145,18 @@ export default function SpendApprovalSummary({
       <h1 className="serif_header title">{t("title")}</h1>
       <TransactionSignatureSummaryBody>
         <div className="spend_destination_icons">
-          <div className="site_icon" />
+          {/* The site sends its own favicon URL. As a style property value it
+          either parses as one value or is dropped; spliced into the styled-jsx
+          template it would be stylesheet source, and a crafted URL could add
+          rules that change what this screen shows. */}
+          <div
+            className="site_icon"
+            style={{
+              backgroundImage: `url("${
+                dappFavicon || "./images/dapp_favicon_default@2x.png"
+              }")`,
+            }}
+          />
           <div className="asset_icon_wrap">
             <SharedAssetIcon
               size="large"
@@ -255,9 +266,6 @@ export default function SpendApprovalSummary({
       <style jsx>
         {`
           .site_icon {
-            background: url(${
-              dappFavicon ?? "./images/dapp_favicon_default@2x.png"
-            });
             background-size: cover;
             width: 48px;
             height: 48px;

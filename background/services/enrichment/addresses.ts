@@ -2,6 +2,7 @@ import type { AddressOnNetwork } from "../../accounts"
 
 import ChainService from "../chain"
 import NameService from "../name"
+import { wait } from "../../lib/utils"
 
 import type {
   AddressOnNetworkAnnotation,
@@ -10,6 +11,14 @@ import type {
 
 // TODO look up whether contracts are verified on EtherScan
 // TODO ABIs
+
+/**
+ * How long a transaction prompt waits for the name of an address it shows.
+ * The address's owner controls how long the lookup takes (an ENS resolver can
+ * send it to their own server), so a slow name must not hold up the rest of
+ * the transaction's annotation.
+ */
+export const NAME_LOOKUP_TIMEOUT_MS = 2_000
 
 export async function resolveAddressAnnotation(
   chainService: ChainService,
@@ -21,7 +30,10 @@ export async function resolveAddressAnnotation(
   const [codeHex, balance, nameRecord] = await Promise.all([
     provider.getCode(address),
     chainService.getLatestBaseAccountBalance(addressOnNetwork),
-    nameService.lookUpName(addressOnNetwork),
+    Promise.race([
+      nameService.lookUpName(addressOnNetwork),
+      wait(NAME_LOOKUP_TIMEOUT_MS).then(() => undefined),
+    ]),
   ])
   return {
     balance,

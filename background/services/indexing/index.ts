@@ -23,6 +23,7 @@ import {
 } from "../../assets"
 import {
   FIAT_CURRENCIES,
+  MINUTE,
   NETWORK_BY_CHAIN_ID,
   SECOND,
   USD,
@@ -55,6 +56,19 @@ import {
   isTrustedAsset,
   isSameAsset,
 } from "../../redux-slices/utils/asset-utils"
+
+// How often prices refresh while no Taho window is open. Each refresh reads
+// on-chain price feeds through our RPC endpoints, so it runs rarely in the
+// background, and an open window refreshes prices as it needs them.
+const BACKGROUND_PRICE_REFRESH_MINUTES = 30
+
+// How often prices refresh while a Taho window is open.
+export const OPEN_WINDOW_PRICE_REFRESH_MS = MINUTE
+
+// Prices younger than this are not refreshed when a window opens. It is a
+// little under the open-window interval so a timer that fires early still
+// refreshes.
+const PRICE_MAX_AGE_MS = OPEN_WINDOW_PRICE_REFRESH_MS - 10 * SECOND
 
 // Transactions seen within this many blocks of the chain tip will schedule a
 // token refresh sooner than the standard rate.
@@ -175,6 +189,14 @@ export default class IndexingService extends BaseService<Events> {
 
   #pricesUpdateTimer: NodeJS.Timer | null = null
 
+  /** When the last price refresh started, in milliseconds since the epoch. */
+  #pricesRefreshedAt = 0
+
+  /** Open Taho windows that want fresh prices. */
+  #priceWatchers = 0
+
+  #priceWatchTimer: ReturnType<typeof setInterval> | null = null
+
   /**
    * Resolves once token lists are loaded and assets are cached, which a full
    * balance sweep needs. A field rather than a start-up local because the
@@ -266,7 +288,7 @@ export default class IndexingService extends BaseService<Events> {
       prices: {
         schedule: {
           delayInMinutes: 1,
-          periodInMinutes: 1,
+          periodInMinutes: BACKGROUND_PRICE_REFRESH_MINUTES,
         },
         handler: () => this.scheduleUpdateAssetsPrices(),
       },
@@ -1470,12 +1492,60 @@ export default class IndexingService extends BaseService<Events> {
 
     this.#pricesUpdateTimer = setTimeout(() => {
       this.#pricesUpdateTimer = null
-      // Avoid awaiting here so price fetching can happen in the background
-      // and the extension can go on doing whatever it needs to do while waiting
-      // for prices to come back.
-      this.getBaseAssetsPrices()
-      this.getTrackedAssetsPrices()
+      this.updateAssetsPricesNow()
     }, 5 * SECOND)
+  }
+
+  /**
+   * Refreshes base asset and token prices now, in place of any refresh that
+   * is waiting to start.
+   */
+  private updateAssetsPricesNow(): void {
+    if (this.#pricesUpdateTimer) {
+      clearTimeout(this.#pricesUpdateTimer)
+      this.#pricesUpdateTimer = null
+    }
+    this.#pricesRefreshedAt = Date.now()
+    // Avoid awaiting here so price fetching can happen in the background
+    // and the extension can go on doing whatever it needs to do while waiting
+    // for prices to come back.
+    this.getBaseAssetsPrices()
+    this.getTrackedAssetsPrices()
+  }
+
+  private refreshPricesIfStale(): void {
+    if (Date.now() - this.#pricesRefreshedAt >= PRICE_MAX_AGE_MS) {
+      this.updateAssetsPricesNow()
+    }
+  }
+
+  /**
+   * Keeps prices fresh while a Taho window is open: refreshes them now if
+   * they are older than a minute, then once a minute until every window that
+   * called this has called the returned function.
+   */
+  watchPrices(): () => void {
+    this.#priceWatchers += 1
+    if (this.#priceWatchers === 1) {
+      this.refreshPricesIfStale()
+      this.#priceWatchTimer = setInterval(
+        () => this.refreshPricesIfStale(),
+        OPEN_WINDOW_PRICE_REFRESH_MS,
+      )
+    }
+
+    let stopped = false
+    return () => {
+      if (stopped) {
+        return
+      }
+      stopped = true
+      this.#priceWatchers -= 1
+      if (this.#priceWatchers === 0 && this.#priceWatchTimer !== null) {
+        clearInterval(this.#priceWatchTimer)
+        this.#priceWatchTimer = null
+      }
+    }
   }
 
   private async fetchAndCacheTokenLists(): Promise<void> {

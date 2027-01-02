@@ -6,33 +6,21 @@ import {
   heuristicDesiredDecimalsForUnitPrice,
 } from "@tallyho/tally-background/redux-slices/utils/asset-utils"
 import React, { ReactElement } from "react"
-import { useTranslation } from "react-i18next"
 import { TransactionSignatureSummaryProps } from "./TransactionSignatureSummaryProps"
 import { useBackgroundSelector } from "../../../../../hooks"
 import { TransferSummaryBase } from "./TransferSummary"
 
-/**
- * This summary is used in case other summaries cannot be resolved. This
- * generally means the transaction had no enrichment annotations, so it is
- * treated as base asset transfer.
- *
- * Note that in general this should not happen, and if we reach this stage it's
- * likely something has gone wrong in enrichment, since enrichment should
- * annotate a base asset transfer with an AssetTransfer annotation.
- */
-export default function TransactionSignatureSummaryDefault({
-  transactionRequest,
-}: TransactionSignatureSummaryProps): ReactElement {
-  const { t } = useTranslation("translation", {
-    keyPrefix: "signTransaction",
-  })
+/** The base asset amount a transaction request sends, ready to display. */
+export function useBaseAssetAmount(
+  transactionRequest: TransactionSignatureSummaryProps["transactionRequest"],
+) {
   const { network } = transactionRequest
 
   const mainCurrencySymbol = useBackgroundSelector(selectMainCurrencySymbol)
   const baseAssetPricePoint = useBackgroundSelector((state) =>
     selectAssetPricePoint(state.prices, network.baseAsset, mainCurrencySymbol),
   )
-  const transactionAssetAmount = enrichAssetAmountWithDecimalValues(
+  return enrichAssetAmountWithDecimalValues(
     {
       asset: network.baseAsset,
       amount: transactionRequest.value,
@@ -44,12 +32,26 @@ export default function TransactionSignatureSummaryDefault({
         : undefined,
     ),
   )
+}
+
+/**
+ * Shows a request with no call data and no annotation as a base asset
+ * transfer: the view a plain send has while its annotation resolves, or if
+ * it never arrives.
+ */
+export default function TransactionSignatureSummaryDefault({
+  transactionRequest,
+  analysis,
+}: TransactionSignatureSummaryProps & {
+  analysis: "analyzing" | "slow" | undefined
+}): ReactElement {
+  const transactionAssetAmount = useBaseAssetAmount(transactionRequest)
 
   return (
     <TransferSummaryBase
-      title={t("title")}
       assetAmount={transactionAssetAmount}
       recipientAddress={transactionRequest.to ?? "-"}
+      analysis={analysis}
     />
   )
 }

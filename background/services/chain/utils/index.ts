@@ -22,6 +22,7 @@ import {
   SignedTransaction,
   isKnownTxType,
   KnownTxTypes,
+  parseChainID,
 } from "../../../networks"
 import { FeatureFlags, isEnabled } from "../../../features"
 import { FORK } from "../../../constants"
@@ -91,7 +92,7 @@ export function ethersTransactionRequestFromEIP1559TransactionRequest(
     type: transaction.type,
     nonce: transaction.nonce,
     value: transaction.value,
-    chainId: parseInt(transaction.chainID, 10),
+    chainId: parseChainID(transaction.chainID),
     gasLimit: transaction.gasLimit,
     maxFeePerGas: transaction.maxFeePerGas,
     maxPriorityFeePerGas: transaction.maxPriorityFeePerGas,
@@ -112,7 +113,7 @@ export function ethersTransactionRequestFromLegacyTransactionRequest(
     nonce,
     gasPrice,
     value,
-    chainId: parseInt(chainID, 10),
+    chainId: parseChainID(chainID),
     gasLimit,
   }
 }

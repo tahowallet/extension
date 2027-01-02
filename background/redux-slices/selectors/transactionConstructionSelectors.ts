@@ -119,6 +119,39 @@ export const selectIsTransactionLoaded = createSelector(
   (status) => status === "loaded",
 )
 
+export const selectIsTransactionAnnotationPending = (state: {
+  transactionConstruction: TransactionConstruction
+}): boolean => state.transactionConstruction.isAnnotationPending ?? false
+
+export const selectIsTransactionAnnotationSlow = (state: {
+  transactionConstruction: TransactionConstruction
+}): boolean => state.transactionConstruction.isAnnotationSlow ?? false
+
+/** Whether a transaction request carries call data for a contract. */
+export function hasCallData(input: string | null | undefined): boolean {
+  return input !== undefined && input !== null && input !== "" && input !== "0x"
+}
+
+/**
+ * Whether signing waits on the analysis of a contract call: the request
+ * carries call data, its annotation is pending with nothing on screen, and
+ * the analysis has not yet taken TRANSACTION_ANNOTATION_SLOW_MS. A lookup
+ * that never returns therefore holds signing for that long at most.
+ */
+export const selectIsSigningHeldForAnalysis = (state: {
+  transactionConstruction: TransactionConstruction
+}): boolean => {
+  const { transactionRequest, isAnnotationPending, isAnnotationSlow } =
+    state.transactionConstruction
+  return (
+    transactionRequest !== undefined &&
+    transactionRequest.annotation === undefined &&
+    hasCallData(transactionRequest.input) &&
+    (isAnnotationPending ?? false) &&
+    !(isAnnotationSlow ?? false)
+  )
+}
+
 export const selectIsTransactionSigned = createSelector(
   (state: { transactionConstruction: TransactionConstruction }) =>
     state.transactionConstruction.status,

@@ -1,6 +1,6 @@
 import React from "react"
 import { MemoryRouter } from "react-router-dom"
-import { act, fireEvent } from "@testing-library/react"
+import { act, fireEvent, waitFor } from "@testing-library/react"
 import { OPTIMISM } from "@tallyho/tally-background/constants"
 import { initialState as signingInitialState } from "@tallyho/tally-background/redux-slices/signing"
 import { MessageSigningRequest } from "@tallyho/tally-background/utils/signing"
@@ -18,7 +18,17 @@ jest.mock("../../InternalSigner/InternalSignerUnlock", () => ({
 
 beforeEach(() => {
   jest.spyOn(document, "hasFocus").mockReturnValue(true)
+  // Sign unlocks after the shortest random delay, half a second.
+  jest.spyOn(Math, "random").mockReturnValue(0)
 })
+
+const pressSignOnceUnlocked = async (
+  ui: ReturnType<typeof renderWithProviders>,
+) => {
+  const button = ui.getByRole("button", { name: "Sign" })
+  await waitFor(() => expect(button).not.toBeDisabled())
+  fireEvent.click(button)
+}
 
 afterEach(() => {
   jest.restoreAllMocks()
@@ -67,11 +77,11 @@ describe("SignerInternalFrame", () => {
     signedData.length = 0
   })
 
-  it("returns to the prompt when the request changes while the wallet unlocks", () => {
+  it("returns to the prompt when the request changes while the wallet unlocks", async () => {
     const shown = messageRequest("0x01")
     const ui = renderLockedFrame(shown)
 
-    fireEvent.click(ui.getByRole("button", { name: "Sign" }))
+    await pressSignOnceUnlocked(ui)
     expect(ui.getByText("unlock form")).toBeInTheDocument()
 
     // Another request reaches the slot behind the unlock form.
@@ -86,11 +96,11 @@ describe("SignerInternalFrame", () => {
     expect(signedData).toEqual([])
   })
 
-  it("signs the request shown at the press once the wallet unlocks", () => {
+  it("signs the request shown at the press once the wallet unlocks", async () => {
     const shown = messageRequest("0x01")
     const ui = renderLockedFrame(shown)
 
-    fireEvent.click(ui.getByRole("button", { name: "Sign" }))
+    await pressSignOnceUnlocked(ui)
 
     // A new object with the same content, as a fee update produces.
     ui.rerender(frameFor(messageRequest("0x01")))

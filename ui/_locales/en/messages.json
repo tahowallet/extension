@@ -803,6 +803,7 @@
     "unsavedChangesTooltip": "You have unsaved changed",
     "networkUnreachableTooltip": "Taho can't reach this network right now, so fees and the account's transaction count can't be confirmed.",
     "signInDomainMismatchTooltip": "This sign-in message is for a different site than the one that sent it.",
+    "analysisPendingTooltip": "Sign becomes available when the analysis finishes, or after 10 seconds.",
     "signInDomainMismatch": "This message signs you in to {{domain}}, but {{origin}} sent it. Signing it could give {{origin}} access to your account on {{domain}}.",
     "useFlashbots": "Use Flashbots RPC for this transaction",
     "spendApproval": {
@@ -828,6 +829,11 @@
       "title": "Contract interaction",
       "interactingWithLabel": "Interacting with",
       "newlyCreatedContract": "Newly created contract"
+    },
+    "analysis": {
+      "analyzing": "Analyzing transaction",
+      "slow": "Analysis is taking too long",
+      "failed": "Analysis failed. Review <rawData>raw data</rawData> before signing."
     },
     "signTypedData": {
       "authorizeDeposit": "Authorize Deposit",

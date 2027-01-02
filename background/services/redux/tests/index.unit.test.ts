@@ -2,6 +2,19 @@ import Emittery from "emittery"
 import { PermissionRequest } from "@tallyho/provider-bridge-shared"
 import ReduxService from ".."
 import {
+  TRANSACTION_ANNOTATION_SLOW_MS,
+  TRANSACTION_ANNOTATION_WAIT_MS,
+} from "../../../redux-slices/transaction-construction"
+import {
+  initialState as transactionConstructionInitialState,
+  transactionAnnotated,
+  transactionAnnotationSlow,
+  transactionRequest,
+} from "../../../redux-slices/transaction-construction"
+import * as networkFeeSelectors from "../../../redux-slices/selectors/transactionConstructionSelectors"
+import { createTransactionRequest } from "../../../tests/factories"
+import type { TransactionAnnotation } from "../../enrichment"
+import {
   ARBITRUM_NOVA,
   DEFAULT_NETWORKS,
   ETHEREUM,
@@ -10,6 +23,7 @@ import {
 import { setEVMNetworks } from "../../../redux-slices/networks"
 import { emitter as dappEmitter } from "../../../redux-slices/dapp"
 import { emitter as uiEmitter } from "../../../redux-slices/ui"
+import { signingSliceEmitter } from "../../../redux-slices/signing"
 import { AnalyticsEvent } from "../../../lib/posthog"
 
 describe("ReduxService", () => {
@@ -174,6 +188,240 @@ describe("ReduxService", () => {
 
       removers.forEach((remover) => expect(remover).not.toHaveBeenCalled())
       expect(dispatch).not.toHaveBeenCalled()
+    })
+  })
+
+  describe("while a signer is still signing", () => {
+    it("refuses a new signing request until the signer call returns", async () => {
+      const internalEthereumProviderService = { emitter: new Emittery() }
+      const signingService = {
+        emitter: new Emittery(),
+        prepareForSigningRequest: () => Promise.resolve(),
+      }
+      const service = Object.assign(Object.create(ReduxService.prototype), {
+        internalEthereumProviderService,
+        signingService,
+        chainService: { pollBlockPricesForNetwork: jest.fn() },
+        store: { dispatch: jest.fn() },
+        isSigningRequestOpen: false,
+        signingCallsInProgress: 0,
+      })
+      await ReduxService.prototype.connectInternalEthereumProviderService.call(
+        service,
+      )
+
+      const signDataRequest = (origin: string) => {
+        const resolver = jest.fn()
+        const rejecter = jest.fn()
+        return {
+          resolver,
+          rejecter,
+          emitted: internalEthereumProviderService.emitter.emit(
+            "signDataRequest",
+            {
+              payload: {
+                account: {
+                  address: "0x0000000000000000000000000000000000000001",
+                  network: ETHEREUM,
+                },
+                rawSigningData: "0x00",
+                signingData: "0x00",
+                messageType: "eip191",
+              },
+              origin,
+              resolver,
+              rejecter,
+            },
+          ),
+        }
+      }
+
+      // Site A's request opens, and its Ledger call starts.
+      const siteA = signDataRequest("https://a.test")
+      await siteA.emitted
+      let finishLedgerCall: () => void = () => {}
+      const ledgerCall = service.signWithSigner(
+        () =>
+          new Promise<void>((resolve) => {
+            finishLedgerCall = resolve
+          }),
+      )
+
+      // Closing the popup rejects A, but the device is still waiting.
+      await signingSliceEmitter.emit("signatureRejected")
+      expect(siteA.rejecter).toHaveBeenCalled()
+
+      const siteB = signDataRequest("https://b.test")
+      await siteB.emitted
+      expect(siteB.rejecter).toHaveBeenCalled()
+
+      // A's signature arrives and reaches no one.
+      await signingService.emitter.emit("personalSigningResponse", {
+        type: "success-data",
+        signedData: "0xsigned",
+      })
+      expect(siteB.resolver).not.toHaveBeenCalled()
+
+      finishLedgerCall()
+      await ledgerCall
+
+      const siteC = signDataRequest("https://c.test")
+      await siteC.emitted
+      expect(siteC.rejecter).not.toHaveBeenCalled()
+    })
+  })
+
+  describe("updateTransactionRequest", () => {
+    const annotation = {
+      type: "contract-deployment",
+      timestamp: 0,
+      blockTimestamp: undefined,
+    } as TransactionAnnotation
+
+    const setUp = (enrich: () => Promise<{ annotation?: unknown }>) => {
+      let shownRequest: unknown
+      const dispatch = jest.fn((action: { type: string; payload?: any }) => {
+        if (action.type === transactionRequest.type) {
+          shownRequest = action.payload.transactionRequest
+        }
+        return action
+      })
+      const service = Object.assign(Object.create(ReduxService.prototype), {
+        chainService: {
+          populatePartialTransactionRequest: async (
+            _network: unknown,
+            request: unknown,
+          ) => ({ transactionRequest: { ...(request as object) } }),
+        },
+        enrichmentService: { enrichTransactionSignature: jest.fn(enrich) },
+        store: {
+          dispatch,
+          getState: () => ({
+            networks: { evmNetworks: {} },
+            transactionConstruction: {
+              ...transactionConstructionInitialState,
+              transactionRequest: shownRequest,
+            },
+          }),
+        },
+        transactionRequestGeneration: 0,
+        transactionUpdateNumber: 0,
+      })
+      jest
+        .spyOn(networkFeeSelectors, "selectDefaultNetworkFeeSettings")
+        .mockReturnValue({ values: {} } as never)
+      return { service, dispatch }
+    }
+
+    const dispatched = (dispatch: ReturnType<typeof jest.fn>) =>
+      dispatch.mock.calls.map(([action]) => action)
+
+    afterEach(() => {
+      jest.restoreAllMocks()
+    })
+
+    it("opens the prompt with the annotation when it arrives quickly", async () => {
+      const { service, dispatch } = setUp(async () => ({ annotation }))
+
+      await service.updateTransactionRequest(
+        createTransactionRequest({ input: "0x095ea7b3" }),
+      )
+
+      expect(dispatched(dispatch)).toEqual([
+        transactionRequest({
+          transactionRequest: expect.objectContaining({ annotation }),
+          transactionLikelyFails: false,
+          gasEstimationError: undefined,
+          isAnnotationPending: false,
+        }),
+      ])
+    })
+
+    it("opens the base view after the wait and adds the annotation later", async () => {
+      let finish: (value: { annotation: unknown }) => void = () => {}
+      const { service, dispatch } = setUp(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve
+          }),
+      )
+
+      const update = service.updateTransactionRequest(
+        createTransactionRequest({ input: "0x095ea7b3" }),
+      )
+      await new Promise((resolve) => {
+        setTimeout(resolve, TRANSACTION_ANNOTATION_WAIT_MS + 100)
+      })
+
+      expect(dispatched(dispatch)).toEqual([
+        transactionRequest({
+          transactionRequest: expect.objectContaining({
+            annotation: undefined,
+          }),
+          transactionLikelyFails: false,
+          gasEstimationError: undefined,
+          isAnnotationPending: true,
+        }),
+      ])
+
+      finish({ annotation })
+      await update
+
+      expect(dispatched(dispatch).at(-1)).toEqual(
+        transactionAnnotated(annotation),
+      )
+    })
+
+    it("marks the annotation slow at the limit and adds it later", async () => {
+      let finish: (value: { annotation: unknown }) => void = () => {}
+      const { service, dispatch } = setUp(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve
+          }),
+      )
+
+      const update = service.updateTransactionRequest(
+        createTransactionRequest({ input: "0x095ea7b3" }),
+      )
+      await new Promise((resolve) => {
+        setTimeout(resolve, TRANSACTION_ANNOTATION_SLOW_MS + 100)
+      })
+
+      expect(dispatched(dispatch).at(-1)).toEqual(transactionAnnotationSlow())
+
+      finish({ annotation })
+      await update
+
+      expect(dispatched(dispatch).at(-1)).toEqual(
+        transactionAnnotated(annotation),
+      )
+    }, 20_000)
+
+    it("drops a late annotation once a newer update has started", async () => {
+      let finish: (value: { annotation: unknown }) => void = () => {}
+      const { service, dispatch } = setUp(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve
+          }),
+      )
+
+      const update = service.updateTransactionRequest(
+        createTransactionRequest({ input: "0x095ea7b3" }),
+      )
+      await new Promise((resolve) => {
+        setTimeout(resolve, TRANSACTION_ANNOTATION_WAIT_MS + 100)
+      })
+      service.transactionUpdateNumber += 1
+      finish({ annotation })
+      await update
+
+      expect(
+        dispatched(dispatch).some(
+          (action) => action.type === transactionAnnotated.type,
+        ),
+      ).toBe(false)
     })
   })
 })
