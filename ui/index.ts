@@ -1,6 +1,6 @@
 import React, { ComponentType } from "react"
 import ReactDOM from "react-dom/client"
-import { Store } from "webext-redux"
+import { Store } from "@tallyho/webext-redux"
 import { browser, newProxyStore } from "@tallyho/tally-background"
 import "./_locales/i18n"
 import { getAllAddresses } from "@tallyho/tally-background/redux-slices/selectors"

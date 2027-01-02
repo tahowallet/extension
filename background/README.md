@@ -6,7 +6,7 @@ Ethereum nodes, as well as specific providers like Alchemy that may enable
 specific functionality beyond the standard node functions. It constructs
 a data model in the form of a [Redux](https://redux.js.org) store, which is
 then synchronized to any consumer via a proxy store using functionality in the
-[webext-redux](https://github.com/tshaddix/webext-redux) library.
+[webext-redux](../webext-redux) library.
 
 ## Internal Architecture
 

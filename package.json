@@ -49,6 +49,7 @@
     "background",
     "provider-bridge",
     "provider-bridge-shared",
+    "webext-redux",
     "window-provider"
   ],
   "dependencies": {
@@ -59,11 +60,11 @@
     "@tallyho/provider-bridge-shared": "0.0.1",
     "@tallyho/tally-background": "0.0.1",
     "@tallyho/tally-ui": "0.0.1",
+    "@tallyho/webext-redux": "4.0.0",
     "@tallyho/window-provider": "0.0.1",
     "buffer": "^6.0.3",
     "react": "^18.2.0",
     "sinon": "^14.0.1",
-    "webext-redux": "^4.0.0",
     "webextension-polyfill": "^0.12.0"
   },
   "resolutions": {
@@ -77,8 +78,7 @@
   ],
   "patchedDependencies": {
     "jsan@3.1.14": "patches/jsan@3.1.14.patch",
-    "@ethersproject/providers@5.7.2": "patches/@ethersproject%2Fproviders@5.7.2.patch",
-    "webext-redux@4.0.0": "patches/webext-redux@4.0.0.patch"
+    "@ethersproject/providers@5.7.2": "patches/@ethersproject%2Fproviders@5.7.2.patch"
   },
   "devDependencies": {
     "@babel/core": "^7.22.11",

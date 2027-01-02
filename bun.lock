@@ -12,11 +12,11 @@
         "@tallyho/provider-bridge-shared": "0.0.1",
         "@tallyho/tally-background": "0.0.1",
         "@tallyho/tally-ui": "0.0.1",
+        "@tallyho/webext-redux": "4.0.0",
         "@tallyho/window-provider": "0.0.1",
         "buffer": "^6.0.3",
         "react": "^18.2.0",
         "sinon": "^14.0.1",
-        "webext-redux": "^4.0.0",
         "webextension-polyfill": "^0.12.0",
       },
       "devDependencies": {
@@ -83,6 +83,7 @@
         "@redux-devtools/remote": "^0.7.4",
         "@tallyho/hd-keyring": "0.5.0",
         "@tallyho/provider-bridge-shared": "0.0.1",
+        "@tallyho/webext-redux": "4.0.0",
         "@tallyho/window-provider": "0.0.1",
         "@testing-library/dom": "^9.3.1",
         "@types/w3c-web-usb": "^1.0.5",
@@ -118,7 +119,6 @@
         "jest-webextension-mock": "^4.2.0",
         "redux": "^4.1.1",
         "ts-node": "^10.4.0",
-        "webext-redux": "^4.0.0",
       },
     },
     "provider-bridge": {
@@ -149,6 +149,7 @@
         "@reduxjs/toolkit": "^1.9.4",
         "@tallyho/provider-bridge-shared": "0.0.1",
         "@tallyho/tally-background": "0.0.1",
+        "@tallyho/webext-redux": "4.0.0",
         "@tanstack/react-query": "^5.108.4",
         "@testing-library/jest-dom": "^6.0.0",
         "@testing-library/react": "14.0.0",
@@ -175,7 +176,13 @@
       "devDependencies": {
         "@types/react-transition-group": "^4.4.4",
         "@types/zxcvbn": "^4.4.1",
-        "webext-redux": "^4.0.0",
+      },
+    },
+    "webext-redux": {
+      "name": "@tallyho/webext-redux",
+      "version": "4.0.0",
+      "dependencies": {
+        "@reduxjs/toolkit": "^1.9.4",
       },
     },
     "window-provider": {
@@ -192,7 +199,6 @@
   "patchedDependencies": {
     "jsan@3.1.14": "patches/jsan@3.1.14.patch",
     "@ethersproject/providers@5.7.2": "patches/@ethersproject%2Fproviders@5.7.2.patch",
-    "webext-redux@4.0.0": "patches/webext-redux@4.0.0.patch",
   },
   "overrides": {
     "@ledgerhq/devices": "8.10.0",
@@ -674,6 +680,8 @@
     "@tallyho/tally-background": ["@tallyho/tally-background@workspace:background"],
 
     "@tallyho/tally-ui": ["@tallyho/tally-ui@workspace:ui"],
+
+    "@tallyho/webext-redux": ["@tallyho/webext-redux@workspace:webext-redux"],
 
     "@tallyho/window-provider": ["@tallyho/window-provider@workspace:window-provider"],
 
@@ -1721,10 +1729,6 @@
 
     "lodash-es": ["lodash-es@4.17.23", "", {}, "sha512-kVI48u3PZr38HdYz98UmfPnXl2DXrpdctLrFLCd3kOx1xUkOmpFPx7gCWWM5MPkL/fD8zb+Ph0QzjGFs4+hHWg=="],
 
-    "lodash.assignin": ["lodash.assignin@4.2.0", "", {}, "sha512-yX/rx6d/UTVh7sSVWVSIMjfnz95evAgDFdb1ZozC35I9mSFCkmzptOzevxjgbQUsc78NR44LVHWjsoMQXy9FDg=="],
-
-    "lodash.clonedeep": ["lodash.clonedeep@4.5.0", "", {}, "sha512-H5ZhCF25riFd9uB5UCkVKo61m3S/xZk1x4wA6yp/L3RFP6Z/eHH1ymQcGLo7J3GMPfm0V/7m1tryHuGVxpqEBQ=="],
-
     "lodash.curry": ["lodash.curry@4.1.1", "", {}, "sha512-/u14pXGviLaweY5JI0IUzgzF2J6Ne8INyzAZjImcryjgkZ+ebruBxy2/JaOOkTqScddcYtakjhSaeemV8lR0tA=="],
 
     "lodash.debounce": ["lodash.debounce@4.0.8", "", {}, "sha512-FT1yDzDYEoYWhnSGnpE/4Kj1fLZkDFyqRb7fNt6FdYOSxlUWAtp42Eh6Wb0rGIv/m9Bgo7x4GhQbm5Ys4SG5ow=="],
@@ -2344,8 +2348,6 @@
     "void-elements": ["void-elements@3.1.0", "", {}, "sha512-Dhxzh5HZuiHQhbvTW9AMetFfBHDMYpo23Uo9btPXgdYP+3T5S+p+jgNy7spra+veYhBP2dCSgxR/i2Y02h5/6w=="],
 
     "w3c-xmlserializer": ["w3c-xmlserializer@4.0.0", "", { "dependencies": { "xml-name-validator": "^4.0.0" } }, "sha512-d+BFHzbiCx6zGfz0HyQ6Rg69w9k19nviJspaj4yNscGjrHu94sVP+aRm75yEbCh+r2/yR+7q6hux9LVtbuTGBw=="],
-
-    "webext-redux": ["webext-redux@4.0.0", "", { "dependencies": { "lodash.assignin": "^4.2.0", "lodash.clonedeep": "^4.5.0" }, "peerDependencies": { "redux": ">= 3 <= 5" } }, "sha512-pMyU0mWRz5umC5ISGG4H7src+bwgJUw3lYEtPm5gvJZILC2/ZrEE5mtqi3caSifet684kMtPse0uVyK/9bZMuA=="],
 
     "webextension-polyfill": ["webextension-polyfill@0.12.0", "", {}, "sha512-97TBmpoWJEE+3nFBQ4VocyCdLKfw54rFaJ6EVQYLBCXqCIpLSZkwGgASpv4oPt9gdKCJ80RJlcmNzNn008Ag6Q=="],
 

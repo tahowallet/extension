@@ -1,7 +1,7 @@
 import React, { ReactElement } from "react"
 import { Provider } from "react-redux"
 import { HashRouter, Route, Switch } from "react-router-dom"
-import { Store } from "webext-redux"
+import { Store } from "@tallyho/webext-redux"
 import Container from "../components/BrowserTab/BrowserTabContainer"
 import ThemeSync from "../components/Core/ThemeSync"
 import Snackbar from "../components/Snackbar/Snackbar"
